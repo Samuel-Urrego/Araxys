@@ -17,7 +17,7 @@ cryptography and known gaps see [security.md](security.md).
 ## Middleware chain
 
 `AraxysShield` registers middleware inner-first because Starlette runs the most recently
-added middleware first. Effective order in v0.14.0:
+added middleware first. Effective order in v0.14.3:
 
 ```
 CORS → Headers Audit → Secure Headers → CSRF → Telemetry → Rate Limit → Brute Force
@@ -133,7 +133,7 @@ async def submit_form():
 
 ### Payload sanitization
 
-- **23 SQL injection regex patterns** (`SQLI_PATTERNS`): UNION, DROP, blind and time-based
+- **25 SQL injection regex patterns** (`SQLI_PATTERNS`): UNION, DROP, blind and time-based
   payloads, comment tricks, etc. → request blocked with `400`.
 - **9 XSS patterns** plus dangerous tags/attributes; XSS is stripped with `bleach` rather
   than blocking.
@@ -297,8 +297,9 @@ policy = PasswordPolicy(PasswordPolicyConfig())
 errors = policy.validate(password)  # [] when valid
 ```
 
-> **v0.14.0 caveat:** `password_policy_dependency()` is not injectable with FastAPI 0.136.1
-> (see [security.md §4](security.md#4-limitations-and-known-gaps-v0140)).
+> **Still true in v0.14.3:** `password_policy_dependency()` is not injectable with FastAPI
+> 0.136.1; call `PasswordPolicy(...).validate(password)` from the handler
+> (see [security.md §4](security.md#4-limitations-and-known-gaps-v0143)).
 
 ### Account enumeration prevention (v0.13)
 
@@ -425,8 +426,8 @@ src/araxys/
 ├── audit/              # encryption.py, logger.py, writer.py, shipping.py, masking.py
 ├── webhooks/           # emitter, delivery, dlq, dlq_routes
 ├── metrics/  telemetry/  admin/  db_security/  threat_intel/  waf/
-├── websocket/          # placeholder config stub (not wired in v0.14.0)
+├── websocket/          # placeholder config stub (not wired into the shield)
 ```
 
-Tests live in `tests/` (80 test modules, 1,958 tests). The historical README is archived at
+Tests live in `tests/` (2,024 tests on v0.14.3). The historical README is archived at
 [`archive/README-v0.14.0-original.md`](archive/README-v0.14.0-original.md).

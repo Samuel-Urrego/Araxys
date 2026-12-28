@@ -19,10 +19,10 @@
   <a href="docs/configuration.md"><img src="https://img.shields.io/badge/Redis-optional-dc382d?style=flat-square&logo=redis&logoColor=white" alt="Redis optional"></a>
 </p>
 
+https://github.com/user-attachments/assets/94f61485-63be-4cb4-9338-0e33e1a8e199
+
 <p align="center">
-  <a href="docs/media/araxys-overview.mp4"><img src="docs/media/araxys-overview.png" alt="Watch the 26-second Araxys overview video" width="760"></a>
-  <br>
-  <sub><a href="docs/media/araxys-overview.mp4">▶ Watch the overview video (26 s, 1280×720 MP4)</a></sub>
+  <sub><strong>Araxys in 14 seconds</strong> · <a href="docs/media/araxys-overview.mp4">backup MP4</a> · <a href="docs/media/araxys-overview.png">poster</a> · <a href="docs/media/src/overview/">HyperFrames recipe</a> · silent, 1280×720</sub>
 </p>
 
 ```python
@@ -352,7 +352,7 @@ uv run mypy src
 | [`docs/configuration.md`](docs/configuration.md) | Complete config & environment reference |
 | [`docs/security.md`](docs/security.md) | Threat model, audit cryptography, known gaps, production checklist |
 | [`docs/architecture.svg`](docs/architecture.svg) | Editable architecture diagram (pipeline + audit trail) |
-| [`docs/media/araxys-overview.mp4`](docs/media/araxys-overview.mp4) | 26-second overview video (poster: [`docs/media/araxys-overview.png`](docs/media/araxys-overview.png)) |
+| [`docs/media/araxys-overview.mp4`](docs/media/araxys-overview.mp4) | 14-second overview video in the Araxys-Web visual style (poster: [`docs/media/araxys-overview.png`](docs/media/araxys-overview.png), recipe: [`docs/media/src/overview/`](docs/media/src/overview/)) |
 | [`AI.md`](AI.md) | High-density context for AI coding assistants working in this repo |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release notes, including the v0.14.1 security fixes |
 | [`docs/archive/README-v0.14.0-original.md`](docs/archive/README-v0.14.0-original.md) | Previous long-form README, kept verbatim for reference |

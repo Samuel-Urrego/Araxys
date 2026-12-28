@@ -36,7 +36,7 @@ encoding. See [Limitations](#4-limitations-and-known-gaps).
 
 `AraxysShield(app, config)` registers Starlette middleware. Starlette inserts each new
 middleware at the front of the stack, so the last one registered runs first. The effective
-request order (outermost → innermost) in v0.14.0 is:
+request order (outermost → innermost) in v0.14.3 is:
 
 ```
 CORS → Headers Audit → Secure Headers → CSRF → Telemetry → Rate Limit → Brute Force
@@ -131,7 +131,7 @@ confidentiality for shipped records, point shipping at a trusted TLS endpoint.
 
 ---
 
-## 4. Limitations and known gaps (v0.14.1)
+## 4. Limitations and known gaps (v0.14.3)
 
 These were observed while verifying the README against the locked dependency set
 (`uv.lock`: FastAPI 0.136.1, Starlette 1.0.0, Pydantic 2.13.4) on 2026-12-27. They are
@@ -174,8 +174,8 @@ recorded so users are not surprised; they are packaging/typing defects, not desi
 9. **Webhooks are fire-and-forget** with HMAC-SHA256 signing, 1 s / 2 s / 4 s retries and an
    optional Redis-backed dead-letter queue. Failed deliveries are dropped if the DLQ is
    disabled.
-10. **The `websocket` config is a placeholder stub** in v0.14.0 and is not wired into the
-    shield; do not rely on it.
+10. **The `websocket` config is a placeholder stub** (still unwired in v0.14.3) and is not
+    wired into the shield; do not rely on it.
 11. **`python-docx`/`openpyxl`/`pypdf`/`Pillow` are core dependencies** even though they are
     only used by prompt-injection file scanning; expect a heavier install than the feature
     list suggests.
@@ -222,4 +222,4 @@ changed.
 | Audit | Set `audit.log_file`, keep `encrypt` and `chain_integrity` on, configure `pii_fields`, and ship/backup the file off-host. |
 | Rate limits | Tune `rate_limit.path_limits` for login and write endpoints; keep `ban_threshold` and the escalation cap sane. |
 | Observability | Enable `metrics` (protect `/metrics` with `auth_token`) and `telemetry` if you run an OTLP collector. |
-| Verification | Run `uv run pytest -q` after upgrades; 1,958 tests pass on the locked dependency set. |
+| Verification | Run `uv run pytest -q` after upgrades; 2,024 tests pass on the locked dependency set (v0.14.3). |
