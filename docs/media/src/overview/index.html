@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1280, height=720" />
+    <title>Araxys — overview</title>
+    <script src="assets/gsap.min.js"></script>
+    <style>
+      :root {
+        --bg: #060a12;
+        --panel: #0d1626;
+        --panel-2: #101d31;
+        --stroke: #1e3050;
+        --ink: #f1f5f9;
+        --muted: #94a3b8;
+        --dim: #64748b;
+        --cyan: #38bdf8;
+        --cyan-soft: #7dd3fc;
+        --green: #34d399;
+        --red: #f87171;
+        --amber: #fbbf24;
+        --orange: #fb923c;
+        --violet: #a78bfa;
+        --mono: "Consolas", ui-monospace, monospace;
+        --sans: "Segoe UI", -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+      }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1280px; height: 720px; overflow: hidden; background: var(--bg); }
+      body { font-family: var(--sans); color: var(--ink); }
+      #root {
+        position: relative;
+        width: 1280px;
+        height: 720px;
+        overflow: hidden;
+        background:
+          radial-gradient(900px 520px at 18% -10%, rgba(14, 165, 233, 0.18), transparent 62%),
+          radial-gradient(760px 480px at 95% 110%, rgba(168, 85, 247, 0.14), transparent 60%),
+          linear-gradient(180deg, #070c16 0%, #050810 100%);
+      }
+      #grid-bg {
+        position: absolute; inset: 0;
+        background-image:
+          linear-gradient(rgba(56, 189, 248, 0.05) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(56, 189, 248, 0.05) 1px, transparent 1px);
+        background-size: 40px 40px;
+      }
+      .scene { position: absolute; inset: 0; }
+      .mono { font-family: var(--mono); }
+
+      /* persistent top chrome */
+      #chrome { position: absolute; left: 0; top: 0; width: 100%; height: 44px; z-index: 40; }
+      #chrome .brand { position: absolute; left: 56px; top: 16px; display: flex; align-items: center; gap: 9px; }
+      #chrome .brand span { font-size: 14px; font-weight: 800; letter-spacing: 0.22em; color: #cbd5e1; }
+      #chrome .meta { position: absolute; right: 56px; top: 18px; font-size: 12px; letter-spacing: 0.08em; color: var(--dim); font-family: var(--mono); }
+
+      /* section headings */
+      .s-head { position: absolute; left: 60px; top: 48px; }
+      .eyebrow { font-family: var(--mono); font-size: 13px; font-weight: 700; letter-spacing: 0.24em; color: var(--cyan); text-transform: uppercase; }
+      .s-title { font-size: 38px; font-weight: 800; letter-spacing: -0.025em; color: var(--ink); margin-top: 8px; line-height: 1.12; }
+
+      /* ---------- Scene 1: hero ---------- */
+      #s1 .hero { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-bottom: 18px; }
+      #s1 .mark { width: 104px; height: 114px; margin-bottom: 16px; filter: drop-shadow(0 0 26px rgba(56, 189, 248, 0.35)); }
+      #s1 .word { font-size: 94px; font-weight: 800; letter-spacing: 0.2em; padding-left: 0.2em; line-height: 1; }
+      #s1 .tagline { margin-top: 20px; font-size: 32px; font-weight: 500; color: #cbd5e1; letter-spacing: -0.01em; }
+      #s1 .subline { margin-top: 10px; font-size: 20px; font-weight: 600; color: var(--cyan-soft); letter-spacing: 0.02em; }
+      #s1 .pill { margin-top: 30px; display: inline-flex; align-items: center; gap: 14px; padding: 12px 24px; border-radius: 999px; background: #0c1729; border: 1px solid #234066; font-family: var(--mono); font-size: 17px; color: #dbeafe; }
+      #s1 .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 12px rgba(52, 211, 153, 0.8); }
+
+      /* ---------- Scene 2: pipeline ---------- */
+      #s2 .track { position: absolute; left: 150px; top: 391px; width: 1068px; height: 2px; background: linear-gradient(90deg, rgba(56,189,248,0.05), rgba(56,189,248,0.35), rgba(56,189,248,0.05)); }
+      .pillnode { position: absolute; top: 350px; height: 84px; border-radius: 14px; background: #0c1729; border: 1px solid #26405f; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+      .pillnode b { font-size: 18px; font-weight: 800; letter-spacing: -0.01em; }
+      .pillnode small { font-family: var(--mono); font-size: 10.5px; color: var(--dim); margin-top: 4px; letter-spacing: 0.06em; }
+      .p-req { left: 48px; width: 102px; }
+      .p-app { left: 1112px; width: 130px; border-color: rgba(52, 211, 153, 0.45); background: #0b1f1c; }
+      .p-app b { color: #a7f3d0; }
+      .node { position: absolute; top: 326px; width: 160px; height: 136px; border-radius: 14px; background: linear-gradient(180deg, #101d31 0%, #0c1729 100%); border: 1px solid #22385a; padding: 16px 14px; }
+      .node .num { font-family: var(--mono); font-size: 11px; color: var(--dim); font-weight: 700; letter-spacing: 0.08em; }
+      .node .name { margin-top: 8px; font-size: 19px; font-weight: 800; letter-spacing: -0.01em; }
+      .node .desc { margin-top: 8px; font-family: var(--mono); font-size: 11px; line-height: 1.5; color: var(--muted); }
+      .ring { position: absolute; top: 326px; width: 160px; height: 136px; border-radius: 14px; border: 2px solid var(--cyan); box-shadow: 0 0 26px rgba(56, 189, 248, 0.45), inset 0 0 18px rgba(56, 189, 248, 0.12); opacity: 0; }
+      .tagwrap { position: absolute; top: 274px; width: 220px; height: 34px; text-align: center; }
+      .tag { display: inline-block; padding: 6px 11px; border-radius: 999px; font-family: var(--mono); font-size: 11.5px; font-weight: 700; white-space: nowrap; border: 1px solid; }
+      .tag.block { color: #fecaca; border-color: rgba(248, 113, 113, 0.55); background: rgba(127, 29, 29, 0.45); }
+      .tag.warn { color: #fed7aa; border-color: rgba(251, 146, 60, 0.55); background: rgba(124, 45, 18, 0.45); }
+      .tag.ok { color: #a7f3d0; border-color: rgba(52, 211, 153, 0.55); background: rgba(6, 78, 59, 0.45); }
+      .tag.info { color: #bae6fd; border-color: rgba(56, 189, 248, 0.55); background: rgba(12, 74, 110, 0.45); }
+      #apptag { left: 1062px; top: 274px; width: 218px; }
+      #packet { position: absolute; left: 0; top: 383px; width: 18px; height: 18px; border-radius: 50%; background: #e0f2fe; box-shadow: 0 0 0 5px rgba(56, 189, 248, 0.28), 0 0 26px 8px rgba(56, 189, 248, 0.55); opacity: 0; z-index: 20; }
+      #s2 .order { position: absolute; left: 60px; top: 532px; width: 1160px; text-align: center; font-family: var(--mono); font-size: 11.5px; line-height: 1.8; color: #52657f; letter-spacing: 0.01em; }
+      #s2 .order b { color: #7f95b3; font-weight: 600; }
+
+      /* ---------- Scene 3: threats ---------- */
+      .tcard { position: absolute; width: 370px; height: 150px; border-radius: 16px; background: linear-gradient(180deg, #101d31 0%, #0b1525 100%); border: 1px solid #22385a; padding: 18px 22px; }
+      .tcard .ttag { display: inline-block; font-family: var(--mono); font-size: 11.5px; font-weight: 700; letter-spacing: 0.14em; padding: 4px 10px; border-radius: 6px; }
+      .tcard .ttitle { margin-top: 10px; font-size: 23px; font-weight: 800; letter-spacing: -0.015em; }
+      .tcard .tdesc { margin-top: 7px; font-size: 15px; line-height: 1.42; color: var(--muted); }
+      #s3 .foot { position: absolute; left: 0; top: 548px; width: 100%; text-align: center; font-size: 15px; color: var(--muted); line-height: 1.75; }
+      #s3 .foot b { color: #cbd5e1; font-weight: 600; }
+
+      /* ---------- Scene 4: audit ---------- */
+      .stage { position: absolute; top: 236px; width: 176px; height: 164px; border-radius: 14px; background: linear-gradient(180deg, #101d31 0%, #0c1729 100%); border: 1px solid #22385a; padding: 14px 13px; }
+      .stage .snum { font-family: var(--mono); font-size: 10.5px; color: var(--dim); font-weight: 700; letter-spacing: 0.1em; }
+      .stage .sname { margin-top: 6px; font-size: 18px; font-weight: 800; letter-spacing: -0.01em; }
+      .stage .sl { margin-top: 4px; font-family: var(--mono); font-size: 10.4px; line-height: 1.35; color: var(--muted); white-space: nowrap; }
+      .sring { position: absolute; top: 236px; width: 176px; height: 164px; border-radius: 14px; border: 2px solid var(--cyan); box-shadow: 0 0 24px rgba(56, 189, 248, 0.42), inset 0 0 16px rgba(56, 189, 248, 0.1); opacity: 0; }
+      .sarrow { position: absolute; top: 306px; width: 18px; text-align: center; font-size: 20px; color: #38bdf8; opacity: 0.85; }
+      #s4 .callout { position: absolute; left: 0; top: 436px; width: 100%; text-align: center; }
+      #s4 .callout span { display: inline-block; padding: 12px 24px; border-radius: 12px; background: #0c1a2c; border: 1px solid #26456b; font-size: 19px; font-weight: 600; color: #e2e8f0; }
+      #s4 .callout span em { font-style: normal; color: #fca5a5; font-weight: 700; }
+      #s4 .callout span i { font-style: normal; color: #86efac; font-weight: 700; }
+      #s4 .note { position: absolute; left: 0; top: 502px; width: 100%; text-align: center; font-size: 14.5px; color: var(--muted); }
+      #s4 .chips { position: absolute; left: 0; top: 544px; width: 100%; display: flex; justify-content: center; gap: 12px; }
+      #s4 .chips span { font-family: var(--mono); font-size: 12px; color: #9fb3cc; padding: 7px 13px; border-radius: 999px; border: 1px solid #22385a; background: #0b1524; }
+
+      /* ---------- Scene 5: CTA ---------- */
+      #s5 .mark { position: absolute; left: 72px; top: 104px; width: 70px; height: 76px; filter: drop-shadow(0 0 20px rgba(56, 189, 248, 0.3)); }
+      #s5 .h1 { position: absolute; left: 72px; top: 200px; font-size: 48px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.08; }
+      #s5 .h1 .l2 { color: var(--cyan-soft); }
+      #s5 .sub { position: absolute; left: 72px; top: 330px; width: 580px; font-size: 18px; color: var(--muted); line-height: 1.5; }
+      #s5 .statrow { position: absolute; left: 72px; top: 398px; display: flex; gap: 10px; }
+      #s5 .stat { font-family: var(--mono); font-size: 12.5px; font-weight: 700; padding: 8px 13px; border-radius: 8px; border: 1px solid #22385a; background: #0b1524; color: #b6c6da; }
+      #s5 .stat.green { color: #a7f3d0; border-color: rgba(52, 211, 153, 0.45); background: rgba(6, 78, 59, 0.35); }
+      #s5 .install { position: absolute; left: 72px; top: 456px; display: inline-flex; align-items: center; gap: 10px; padding: 11px 18px; border-radius: 10px; background: #0c1729; border: 1px solid #234066; font-family: var(--mono); font-size: 15.5px; color: #dbeafe; }
+      #s5 .install b { color: var(--green); font-weight: 700; }
+      #s5 .extra { position: absolute; left: 72px; top: 518px; width: 580px; font-family: var(--mono); font-size: 12px; line-height: 1.7; color: #5d718d; }
+      .codecard { position: absolute; left: 688px; top: 118px; width: 528px; height: 348px; border-radius: 16px; background: #0a1424; border: 1px solid #234066; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45); overflow: hidden; }
+      .codecard .bar { height: 42px; background: #0e1b30; border-bottom: 1px solid #1c2f4b; display: flex; align-items: center; padding: 0 16px; gap: 7px; }
+      .codecard .bar i { width: 10px; height: 10px; border-radius: 50%; display: block; }
+      .codecard .bar span { margin-left: 10px; font-family: var(--mono); font-size: 12px; color: #7f95b3; }
+      .codecard pre { padding: 20px 24px; font-family: var(--mono); font-size: 16px; line-height: 1.62; color: #dbe7f5; white-space: pre; }
+      .kw { color: #c4b5fd; } .fn { color: #7dd3fc; } .str { color: #86efac; } .cm { color: #5d718d; } .pn { color: #94a3b8; }
+      #s5 .docslink { position: absolute; left: 688px; top: 486px; width: 528px; font-family: var(--mono); font-size: 13px; color: #7f95b3; }
+      #s5 .docslink b { color: var(--cyan-soft); }
+      #s5 .cta { position: absolute; left: 60px; top: 622px; width: 1160px; height: 60px; border-radius: 14px; background: linear-gradient(90deg, rgba(12, 74, 110, 0.55), rgba(8, 47, 73, 0.35)); border: 1px solid rgba(56, 189, 248, 0.45); display: flex; align-items: center; justify-content: space-between; padding: 0 26px; }
+      #s5 .cta .repo { font-size: 19px; font-weight: 700; color: #f0f9ff; letter-spacing: -0.01em; }
+      #s5 .cta .repo small { font-family: var(--mono); font-weight: 500; font-size: 14px; color: #7dd3fc; margin-right: 10px; }
+      #s5 .cta .go { font-size: 15px; font-weight: 700; color: #7dd3fc; letter-spacing: 0.02em; }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="araxys-overview"
+      data-start="0"
+      data-duration="26"
+      data-width="1280"
+      data-height="720"
+      data-fps="30"
+    >
+      <div id="grid-bg" class="clip" data-start="0" data-duration="26" data-track-index="0"></div>
+
+      <!-- persistent brand chrome -->
+      <div id="chrome" class="clip" data-start="4.4" data-duration="21.6" data-track-index="30">
+        <div class="brand">
+          <svg width="20" height="22" viewBox="0 0 120 132"><path d="M60 6 L110 25 V62 C110 92 87 113 60 125 C33 113 10 92 10 62 V25 Z" fill="none" stroke="#cbd5e1" stroke-width="10" stroke-linejoin="round"/><path d="M70 26 L40 72 H60 L50 106 L84 58 H63 Z" fill="#f87171"/></svg>
+          <span>ARAXYS</span>
+        </div>
+        <div class="meta">v0.14.0 · FastAPI security</div>
+      </div>
+
+      <!-- ============ SCENE 1 · HERO (0 – 4.4s) ============ -->
+      <section id="s1" class="scene clip" data-start="0" data-duration="4.4" data-track-index="1">
+        <div class="hero">
+          <div id="s1-inner">
+            <div style="display: flex; flex-direction: column; align-items: center;">
+              <svg id="s1-mark" class="mark" viewBox="0 0 120 132">
+                <defs>
+                  <linearGradient id="shieldFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0" stop-color="#0ea5e9" stop-opacity="0.28" />
+                    <stop offset="1" stop-color="#0ea5e9" stop-opacity="0.04" />
+                  </linearGradient>
+                </defs>
+                <path d="M60 6 L110 25 V62 C110 92 87 113 60 125 C33 113 10 92 10 62 V25 Z" fill="url(#shieldFill)" stroke="#e2e8f0" stroke-width="7" stroke-linejoin="round" />
+                <path d="M71 26 L39 72 H59 L49 106 L85 57 H64 Z" fill="#f87171" />
+              </svg>
+              <div id="s1-word" class="word">ARAXYS</div>
+              <div id="s1-tag" class="tagline">Plug &amp; play security for FastAPI.</div>
+              <div id="s1-sub" class="subline">One shield. Every layer.</div>
+              <div id="s1-pill" class="pill"><span class="dot"></span>pip install "araxys[redis,webauthn]"</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ SCENE 2 · PIPELINE (4.4 – 10.2s) ============ -->
+      <section id="s2" class="scene clip" data-start="4.4" data-duration="5.8" data-track-index="2">
+        <div class="s-head">
+          <div id="s2-eyebrow" class="eyebrow">The request pipeline</div>
+          <div id="s2-title" class="s-title">One request. Five checkpoints before your code.</div>
+        </div>
+        <div id="s2-track" class="track clip" data-start="4.4" data-duration="5.8" data-track-index="2"></div>
+
+        <div id="s2-req" class="pillnode p-req"><b>Request</b><small>HTTP</small></div>
+        <div id="s2-app" class="pillnode p-app"><b>FastAPI</b><small>route handler</small></div>
+
+        <!-- nodes -->
+        <div class="node clip" id="n1" style="left: 176px;" data-start="4.4" data-duration="5.8" data-track-index="2">
+          <div class="num">06</div><div class="name">Rate Limit</div><div class="desc">100 req / 60 s<br />per IP + path</div>
+        </div>
+        <div class="node clip" id="n2" style="left: 362px;" data-start="4.4" data-duration="5.8" data-track-index="2">
+          <div class="num">10</div><div class="name">Honeypot</div><div class="desc">trap paths<br />fake 200 → ban</div>
+        </div>
+        <div class="node clip" id="n3" style="left: 548px;" data-start="4.4" data-duration="5.8" data-track-index="2">
+          <div class="num">15</div><div class="name">Sanitize</div><div class="desc">SQLi → 400<br />XSS → stripped</div>
+        </div>
+        <div class="node clip" id="n4" style="left: 734px;" data-start="4.4" data-duration="5.8" data-track-index="2">
+          <div class="num">route</div><div class="name">Auth</div><div class="desc">JWT / API key<br />scopes enforced</div>
+        </div>
+        <div class="node clip" id="n5" style="left: 920px;" data-start="4.4" data-duration="5.8" data-track-index="2">
+          <div class="num">every event</div><div class="name">Audit</div><div class="desc">AES-256-GCM<br />hash-chained</div>
+        </div>
+
+        <!-- glow rings -->
+        <div class="ring" id="r1" style="left: 176px;"></div>
+        <div class="ring" id="r2" style="left: 362px;"></div>
+        <div class="ring" id="r3" style="left: 548px;"></div>
+        <div class="ring" id="r4" style="left: 734px;"></div>
+        <div class="ring" id="r5" style="left: 920px;"></div>
+
+        <!-- arrival tags -->
+        <div class="tagwrap" style="left: 146px;"><span id="t1" class="tag block">429 · flood stopped</span></div>
+        <div class="tagwrap" style="left: 332px; top: 236px;"><span id="t2" class="tag warn">fake 200 → IP banned</span></div>
+        <div class="tagwrap" style="left: 518px;"><span id="t3" class="tag block">SQLi → 400 · XSS stripped</span></div>
+        <div class="tagwrap" style="left: 704px; top: 236px;"><span id="t4" class="tag info">scoped access only</span></div>
+        <div class="tagwrap" style="left: 890px; top: 236px;"><span id="t5" class="tag ok">AES-256-GCM log line</span></div>
+        <div class="tagwrap" id="apptag"><span id="t6" class="tag ok">200 OK · reaches your route</span></div>
+
+        <div id="packet"></div>
+
+        <div id="s2-order" class="order">
+          <b>FULL CHAIN</b> · CORS · headers audit · secure headers · CSRF · telemetry · <b>rate limit</b> · brute force · IP access · account protection · <b>honeypot</b> · malware · GraphQL · prompt injection · XXE · <b>sanitize</b> → <b>route auth</b> → audit
+        </div>
+      </section>
+
+      <!-- ============ SCENE 3 · THREATS (10.2 – 15.6s) ============ -->
+      <section id="s3" class="scene clip" data-start="10.2" data-duration="5.4" data-track-index="3">
+        <div class="s-head">
+          <div id="s3-eyebrow" class="eyebrow">Threats blocked</div>
+          <div id="s3-title" class="s-title">What never reaches your handlers.</div>
+        </div>
+
+        <div class="tcard clip" id="c1" style="left: 60px; top: 196px;" data-start="10.2" data-duration="5.4" data-track-index="3">
+          <span class="ttag" style="color: #fca5a5; background: rgba(127, 29, 29, 0.45); border: 1px solid rgba(248, 113, 113, 0.4);">SQL INJECTION</span>
+          <div class="ttitle">Blocked with 400</div>
+          <div class="tdesc">23 SQLi patterns scanned across JSON bodies, query params and headers.</div>
+        </div>
+        <div class="tcard clip" id="c2" style="left: 455px; top: 196px;" data-start="10.2" data-duration="5.4" data-track-index="3">
+          <span class="ttag" style="color: #fde68a; background: rgba(120, 53, 15, 0.45); border: 1px solid rgba(251, 191, 36, 0.4);">XSS</span>
+          <div class="ttitle">Stripped with bleach</div>
+          <div class="tdesc">9 XSS patterns plus dangerous tags and attributes removed from input.</div>
+        </div>
+        <div class="tcard clip" id="c3" style="left: 850px; top: 196px;" data-start="10.2" data-duration="5.4" data-track-index="3">
+          <span class="ttag" style="color: #fca5a5; background: rgba(127, 29, 29, 0.45); border: 1px solid rgba(248, 113, 113, 0.4);">BRUTE FORCE</span>
+          <div class="ttitle">Locked out at 5 tries</div>
+          <div class="tdesc">Failed logins trigger a 423 lockout. Opt in with <span class="mono">brute_force</span>.</div>
+        </div>
+        <div class="tcard clip" id="c4" style="left: 60px; top: 362px;" data-start="10.2" data-duration="5.4" data-track-index="3">
+          <span class="ttag" style="color: #fed7aa; background: rgba(124, 45, 18, 0.45); border: 1px solid rgba(251, 146, 60, 0.4);">SCANNERS</span>
+          <div class="ttitle">Honeypot → IP ban</div>
+          <div class="tdesc">Fake 200 on trap paths, then 429 on every route for an hour.</div>
+        </div>
+        <div class="tcard clip" id="c5" style="left: 455px; top: 362px;" data-start="10.2" data-duration="5.4" data-track-index="3">
+          <span class="ttag" style="color: #ddd6fe; background: rgba(76, 29, 149, 0.4); border: 1px solid rgba(167, 139, 250, 0.4);">UPLOADS</span>
+          <div class="ttitle">Malware heuristics</div>
+          <div class="tdesc">Magic bytes, Office macros, zip bombs and double extensions rejected.</div>
+        </div>
+        <div class="tcard clip" id="c6" style="left: 850px; top: 362px;" data-start="10.2" data-duration="5.4" data-track-index="3">
+          <span class="ttag" style="color: #bae6fd; background: rgba(12, 74, 110, 0.45); border: 1px solid rgba(56, 189, 248, 0.4);">LLM · XML · GRAPHQL</span>
+          <div class="ttitle">Deeper guards, opt-in</div>
+          <div class="tdesc">Prompt-injection detection, XXE scanning, query depth and cost limits.</div>
+        </div>
+
+        <div id="s3-foot" class="foot">
+          <b>On by default:</b> rate limiting, honeypots, sanitization, secure headers, encrypted audit log.<br />
+          <b>One config key away:</b> brute force, CSRF, IP access, upload scan, prompt injection, XXE, GraphQL, threat intel.
+        </div>
+      </section>
+
+      <!-- ============ SCENE 4 · AUDIT (15.6 – 21.0s) ============ -->
+      <section id="s4" class="scene clip" data-start="15.6" data-duration="5.4" data-track-index="4">
+        <div class="s-head">
+          <div id="s4-eyebrow" class="eyebrow">Encrypted audit trail</div>
+          <div id="s4-title" class="s-title">Tamper-evident by design.</div>
+        </div>
+
+        <div class="stage clip" id="st1" style="left: 67px;" data-start="15.6" data-duration="5.4" data-track-index="4">
+          <div class="snum">01 · EVENT</div><div class="sname">AuditEntry</div>
+          <div class="sl">event_type · ip</div><div class="sl">user · resource</div><div class="sl">action · detail</div>
+        </div>
+        <div class="stage clip" id="st2" style="left: 261px;" data-start="15.6" data-duration="5.4" data-track-index="4">
+          <div class="snum">02 · MASK</div><div class="sname">PII masking</div>
+          <div class="sl">pii_fields listed</div><div class="sl">in audit config</div><div class="sl">are masked first</div>
+        </div>
+        <div class="stage clip" id="st3" style="left: 455px;" data-start="15.6" data-duration="5.4" data-track-index="4">
+          <div class="snum">03 · CHAIN</div><div class="sname">Hash chain</div>
+          <div class="sl">_chain = SHA-256(</div><div class="sl">prev + entry)</div><div class="sl">genesis = 64 zeros</div>
+        </div>
+        <div class="stage clip" id="st4" style="left: 649px;" data-start="15.6" data-duration="5.4" data-track-index="4">
+          <div class="snum">04 · DERIVE</div><div class="sname">PBKDF2</div>
+          <div class="sl">480,000 iterations</div><div class="sl">16-byte salt per entry</div><div class="sl">→ 256-bit key</div>
+        </div>
+        <div class="stage clip" id="st5" style="left: 843px;" data-start="15.6" data-duration="5.4" data-track-index="4">
+          <div class="snum">05 · ENCRYPT</div><div class="sname">AES-256-GCM</div>
+          <div class="sl">12-byte random nonce</div><div class="sl">ciphertext + 16B tag</div><div class="sl">tamper → decrypt fails</div>
+        </div>
+        <div class="stage clip" id="st6" style="left: 1037px;" data-start="15.6" data-duration="5.4" data-track-index="4">
+          <div class="snum">06 · WRITE</div><div class="sname">audit.log</div>
+          <div class="sl">base64(</div><div class="sl">salt‖nonce‖ct+tag )</div><div class="sl">one line per entry</div>
+        </div>
+
+        <div class="sring" id="sr1" style="left: 67px;"></div>
+        <div class="sring" id="sr2" style="left: 261px;"></div>
+        <div class="sring" id="sr3" style="left: 455px;"></div>
+        <div class="sring" id="sr4" style="left: 649px;"></div>
+        <div class="sring" id="sr5" style="left: 843px;"></div>
+        <div class="sring" id="sr6" style="left: 1037px;"></div>
+
+        <div class="sarrow" style="left: 243px;">→</div>
+        <div class="sarrow" style="left: 437px;">→</div>
+        <div class="sarrow" style="left: 631px;">→</div>
+        <div class="sarrow" style="left: 825px;">→</div>
+        <div class="sarrow" style="left: 1019px;">→</div>
+
+        <div id="s4-callout" class="callout">
+          <span>Edit one byte → <em>decryption fails</em>. Delete a line → <i>the hash chain breaks</i>.</span>
+        </div>
+        <div id="s4-note" class="note">AES-256-GCM on the file writer · PII masked before anything is logged · SHA-256 chain links each entry to the previous one</div>
+        <div id="s4-chips" class="chips">
+          <span>AES-256-GCM</span><span>PBKDF2-HMAC-SHA256 · 480,000</span><span>salt 16 B · nonce 12 B · tag 16 B</span>
+        </div>
+      </section>
+
+      <!-- ============ SCENE 5 · CTA (21.0 – 26.0s) ============ -->
+      <section id="s5" class="scene clip" data-start="21.0" data-duration="5.0" data-track-index="5">
+        <svg id="s5-mark" class="mark" viewBox="0 0 120 132">
+          <path d="M60 6 L110 25 V62 C110 92 87 113 60 125 C33 113 10 92 10 62 V25 Z" fill="rgba(14,165,233,0.18)" stroke="#e2e8f0" stroke-width="7" stroke-linejoin="round" />
+          <path d="M71 26 L39 72 H59 L49 106 L85 57 H64 Z" fill="#f87171" />
+        </svg>
+        <div id="s5-h1a" class="h1" style="top: 196px;">Three lines.</div>
+        <div id="s5-h1b" class="h1 l2" style="top: 252px;">Every request protected.</div>
+        <div id="s5-sub" class="sub">Drop-in middleware, identity managers and an encrypted audit trail for FastAPI. Open source under MIT.</div>
+        <div id="s5-stats" class="statrow">
+          <span class="stat green">1,958 tests passing</span>
+          <span class="stat">Python 3.11+</span>
+          <span class="stat">v0.14.0</span>
+        </div>
+        <div id="s5-install" class="install"><b>$</b> pip install "araxys[redis,webauthn]"</div>
+        <div id="s5-extra" class="extra">Also: API keys · JWT rotation · MFA · OAuth2 / OIDC · passkeys · RBAC ·<br />sessions · threat intel · AWS WAF bridge · secrets rotation</div>
+
+        <div id="s5-code" class="codecard">
+          <div class="bar"><i style="background:#f87171"></i><i style="background:#fbbf24"></i><i style="background:#34d399"></i><span>app.py</span></div>
+          <pre><span class="kw">from</span> fastapi <span class="kw">import</span> FastAPI
+<span class="kw">from</span> araxys <span class="kw">import</span> AraxysShield, AraxysConfig
+
+app = <span class="fn">FastAPI</span>()
+
+shield = <span class="fn">AraxysShield</span>(
+    app,
+    <span class="fn">AraxysConfig</span>(secret_key=<span class="str">"..."</span>),
+)</pre>
+        </div>
+        <div id="s5-docs" class="docslink">Docs, module guides and config reference → <b>Araxys-Web</b></div>
+
+        <div id="s5-cta" class="cta">
+          <div class="repo"><small>github.com/</small>Samuel-Urrego/Araxys</div>
+          <div class="go">Star the repo · read the docs →</div>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      const D = 26;
+      const tl = gsap.timeline({ paused: true });
+
+      // helper: fade/slide in with transform + opacity only
+      const rise = (sel, t, opts = {}) => {
+        const { y = 22, x = 0, dur = 0.55, scale = 1, ease = "power3.out" } = opts;
+        tl.fromTo(sel, { opacity: 0, y, x, scale }, { opacity: 1, y: 0, x: 0, scale: 1, duration: dur, ease }, t);
+      };
+      const pulseRing = (sel, t, color) => {
+        tl.fromTo(sel, { opacity: 0, scale: 0.94 }, { opacity: 1, scale: 1.03, duration: 0.28, ease: "power2.out" }, t);
+        tl.to(sel, { opacity: 0.32, scale: 1, duration: 0.5, ease: "power1.inOut" }, t + 0.34);
+      };
+
+      // ── chrome ──────────────────────────────────────────────────────────────
+      tl.fromTo("#chrome", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power1.out" }, 4.45);
+      tl.to("#chrome", { opacity: 0, duration: 0.4, ease: "power1.in" }, 25.55);
+      tl.to("#grid-bg", { opacity: 0, duration: 0.4, ease: "power1.in" }, 25.55);
+
+      // ── SCENE 1 · hero ─────────────────────────────────────────────────────
+      tl.fromTo("#s1-mark", { opacity: 0, scale: 0.55, y: 18 }, { opacity: 1, scale: 1, y: 0, duration: 0.85, ease: "power4.out" }, 0.1);
+      tl.fromTo("#s1-mark", { y: 0 }, { y: -7, duration: 1.7, ease: "sine.inOut" }, 1.05);
+      tl.fromTo("#s1-mark", { y: -7 }, { y: 0, duration: 1.5, ease: "sine.inOut" }, 2.75);
+      tl.fromTo("#s1-word", { opacity: 0, y: 40, scale: 0.96 }, { opacity: 1, y: 0, scale: 1, duration: 0.8, ease: "power4.out" }, 0.38);
+      tl.fromTo("#s1-tag", { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 0.65, ease: "power3.out" }, 0.95);
+      tl.fromTo("#s1-sub", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.55, ease: "power3.out" }, 1.3);
+      tl.fromTo("#s1-pill", { opacity: 0, y: 16, scale: 0.96 }, { opacity: 1, y: 0, scale: 1, duration: 0.55, ease: "power3.out" }, 1.65);
+      tl.to("#s1-inner", { opacity: 0, y: -16, duration: 0.32, ease: "power1.in" }, 4.02);
+
+      // ── SCENE 2 · pipeline (starts 4.4) ───────────────────────────────────
+      const s2 = 4.4;
+      rise("#s2-eyebrow", s2 + 0.12, { y: 14, dur: 0.45 });
+      rise("#s2-title", s2 + 0.22, { y: 22, dur: 0.6 });
+      tl.fromTo("#s2-req", { opacity: 0, x: -18 }, { opacity: 1, x: 0, duration: 0.45, ease: "power3.out" }, s2 + 0.45);
+      tl.fromTo("#s2-app", { opacity: 0, x: 18 }, { opacity: 1, x: 0, duration: 0.45, ease: "power3.out" }, s2 + 0.55);
+      ["#n1", "#n2", "#n3", "#n4", "#n5"].forEach((sel, i) => {
+        rise(sel, s2 + 0.5 + i * 0.08, { y: 20, scale: 0.96, dur: 0.5 });
+      });
+      tl.fromTo("#s2-order", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: "power1.out" }, s2 + 0.95);
+
+      // packet path (x values are packet's left offset; centers = x + 9)
+      const p0 = 90, p1 = 247, p2 = 433, p3 = 619, p4 = 805, p5 = 991, p6 = 1092;
+      tl.set("#packet", { x: p0 }, 0);
+      tl.to("#packet", { opacity: 1, duration: 0.25, ease: "power1.out" }, s2 + 0.95);
+      tl.to("#packet", { x: p1, duration: 0.55, ease: "power1.inOut" }, s2 + 1.05);
+      tl.to("#packet", { x: p2, duration: 0.55, ease: "power1.inOut" }, s2 + 1.9);
+      tl.to("#packet", { x: p3, duration: 0.55, ease: "power1.inOut" }, s2 + 2.65);
+      tl.to("#packet", { x: p4, duration: 0.5, ease: "power1.inOut" }, s2 + 3.4);
+      tl.to("#packet", { x: p5, duration: 0.5, ease: "power1.inOut" }, s2 + 4.05);
+      tl.to("#packet", { x: p6, duration: 0.5, ease: "power1.inOut" }, s2 + 4.75);
+
+      // rings
+      pulseRing("#r1", s2 + 1.6);
+      pulseRing("#r2", s2 + 2.45);
+      pulseRing("#r3", s2 + 3.2);
+      pulseRing("#r4", s2 + 3.9);
+      pulseRing("#r5", s2 + 4.55);
+      tl.fromTo("#s2-app", { scale: 1, borderColor: "rgba(52, 211, 153, 0.45)" }, { scale: 1.05, duration: 0.25, ease: "power2.out" }, s2 + 5.25);
+      tl.to("#s2-app", { scale: 1, duration: 0.3, ease: "power2.inOut" }, s2 + 5.5);
+
+      // arrival tags
+      const tagIn = (sel, t) => tl.fromTo(sel, { opacity: 0, y: 12, scale: 0.9 }, { opacity: 1, y: 0, scale: 1, duration: 0.34, ease: "back.out(1.6)" }, t);
+      tagIn("#t1", s2 + 1.62);
+      tagIn("#t2", s2 + 2.47);
+      tagIn("#t3", s2 + 3.22);
+      tagIn("#t4", s2 + 3.92);
+      tagIn("#t5", s2 + 4.57);
+      tagIn("#t6", s2 + 5.27);
+      tl.fromTo("#packet", { opacity: 1 }, { opacity: 0, duration: 0.3, ease: "power1.in" }, s2 + 5.5);
+
+      // ── SCENE 3 · threats (starts 10.2) ───────────────────────────────────
+      const s3 = 10.2;
+      rise("#s3-eyebrow", s3 + 0.12, { y: 14, dur: 0.45 });
+      rise("#s3-title", s3 + 0.22, { y: 22, dur: 0.6 });
+      ["#c1", "#c2", "#c3", "#c4", "#c5", "#c6"].forEach((sel, i) => {
+        tl.fromTo(sel, { opacity: 0, y: 26, scale: 0.95 }, { opacity: 1, y: 0, scale: 1, duration: 0.5, ease: "power3.out" }, s3 + 0.55 + i * 0.1);
+      });
+      // subtle attention highlights per card
+      const bump = (sel, t) => {
+        tl.to(sel, { scale: 1.03, duration: 0.22, ease: "power2.out" }, t);
+        tl.to(sel, { scale: 1, duration: 0.3, ease: "power2.inOut" }, t + 0.26);
+      };
+      bump("#c1", s3 + 1.5); bump("#c2", s3 + 1.85); bump("#c3", s3 + 2.2);
+      bump("#c4", s3 + 2.55); bump("#c5", s3 + 2.9); bump("#c6", s3 + 3.25);
+      tl.fromTo("#s3-foot", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.55, ease: "power3.out" }, s3 + 1.15);
+
+      // ── SCENE 4 · audit (starts 15.6) ─────────────────────────────────────
+      const s4 = 15.6;
+      rise("#s4-eyebrow", s4 + 0.12, { y: 14, dur: 0.45 });
+      rise("#s4-title", s4 + 0.22, { y: 22, dur: 0.6 });
+      ["#st1", "#st2", "#st3", "#st4", "#st5", "#st6"].forEach((sel, i) => {
+        tl.fromTo(sel, { opacity: 0, y: 22, scale: 0.96 }, { opacity: 1, y: 0, scale: 1, duration: 0.45, ease: "power3.out" }, s4 + 0.5 + i * 0.07);
+      });
+      pulseRing("#sr1", s4 + 1.15);
+      pulseRing("#sr2", s4 + 1.55);
+      pulseRing("#sr3", s4 + 1.95);
+      pulseRing("#sr4", s4 + 2.35);
+      pulseRing("#sr5", s4 + 2.75);
+      pulseRing("#sr6", s4 + 3.15);
+      tl.fromTo("#s4-callout", { opacity: 0, y: 18, scale: 0.96 }, { opacity: 1, y: 0, scale: 1, duration: 0.5, ease: "back.out(1.4)" }, s4 + 3.3);
+      tl.fromTo("#s4-note", { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: 0.5, ease: "power2.out" }, s4 + 3.55);
+      ["#s4-chips span"].forEach(() => {});
+      tl.fromTo("#s4-chips span", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.4, stagger: 0.08, ease: "power2.out" }, s4 + 3.7);
+
+      // ── SCENE 5 · CTA (starts 21.0) ───────────────────────────────────────
+      const s5 = 21.0;
+      tl.fromTo("#s5-mark", { opacity: 0, scale: 0.6, y: 14 }, { opacity: 1, scale: 1, y: 0, duration: 0.65, ease: "power4.out" }, s5 + 0.08);
+      rise("#s5-h1a", s5 + 0.22, { y: 30, dur: 0.6 });
+      rise("#s5-h1b", s5 + 0.36, { y: 30, dur: 0.6 });
+      rise("#s5-sub", s5 + 0.55, { y: 18, dur: 0.5 });
+      tl.fromTo("#s5-stats .stat", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.4, stagger: 0.07, ease: "power3.out" }, s5 + 0.72);
+      rise("#s5-install", s5 + 0.9, { y: 16, scale: 0.97, dur: 0.45 });
+      rise("#s5-extra", s5 + 1.05, { y: 12, dur: 0.45 });
+      tl.fromTo("#s5-code", { opacity: 0, y: 28, scale: 0.97 }, { opacity: 1, y: 0, scale: 1, duration: 0.6, ease: "power3.out" }, s5 + 0.32);
+      rise("#s5-docs", s5 + 0.95, { y: 12, dur: 0.45 });
+      tl.fromTo("#s5-cta", { opacity: 0, y: 22 }, { opacity: 1, y: 0, duration: 0.55, ease: "power3.out" }, s5 + 1.15);
+      tl.to("#s5-cta", { scale: 1.015, duration: 0.28, ease: "power2.out" }, s5 + 1.85);
+      tl.to("#s5-cta", { scale: 1, duration: 0.35, ease: "power2.inOut" }, s5 + 2.15);
+      // gentle exit fade of everything on the final 0.5s
+      tl.to("#s5", { opacity: 0, duration: 0.4, ease: "power1.in" }, 25.6);
+
+      // sentinel so the timeline spans the full duration
+      tl.to({}, { duration: 0.01 }, D - 0.01);
+      tl.seek(0);
+      window.__timelines["araxys-overview"] = tl;
+    </script>
+  </body>
+</html>
