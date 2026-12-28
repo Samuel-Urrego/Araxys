@@ -152,6 +152,8 @@ class AraxysShield:
             storage=self._api_key_storage,
             on_audit=self._emit_audit,
             protection_config=config.account_protection,
+            trusted_proxies=config.trusted_proxies,
+            trust_proxy_headers=config.trust_proxy_headers,
         )
 
         # JWT manager
@@ -161,6 +163,8 @@ class AraxysShield:
             secret_key=config.secret_key,
             storage=self._token_storage,
             on_audit=self._emit_audit,
+            trusted_proxies=config.trusted_proxies,
+            trust_proxy_headers=config.trust_proxy_headers,
         )
 
         # --- v0.3 cross-cutting concerns ---
@@ -571,6 +575,7 @@ class AraxysShield:
             HoneypotMiddleware,
             backend=self._rate_backend,
             trusted_proxies=config.trusted_proxies,
+            trust_proxy_headers=config.trust_proxy_headers,
         )
         # Register the trap routes
         trap = HoneypotTrap(
@@ -578,6 +583,7 @@ class AraxysShield:
             config=config.honeypot,
             on_audit=self._emit_audit,
             trusted_proxies=config.trusted_proxies,
+            trust_proxy_headers=config.trust_proxy_headers,
         )
         trap.register_routes(app)
 
@@ -589,6 +595,7 @@ class AraxysShield:
             backend=self._rate_backend,
             config=config.rate_limit,
             trusted_proxies=config.trusted_proxies,
+            trust_proxy_headers=config.trust_proxy_headers,
         )
 
     def _register_sanitize(self, app: FastAPI, config: AraxysConfig) -> None:
@@ -598,6 +605,7 @@ class AraxysShield:
             SanitizeMiddleware,
             config=config.sanitize,
             trusted_proxies=config.trusted_proxies,
+            trust_proxy_headers=config.trust_proxy_headers,
         )
 
     def _register_prompt_injection(self, app: FastAPI, config: AraxysConfig) -> None:
@@ -623,7 +631,12 @@ class AraxysShield:
         """
         if config.xxe is None:
             return
-        app.add_middleware(XXEMiddleware, config=config.xxe)
+        app.add_middleware(
+            XXEMiddleware,
+            config=config.xxe,
+            trusted_proxies=config.trusted_proxies,
+            trust_proxy_headers=config.trust_proxy_headers,
+        )
 
     def _register_malware(self, app: FastAPI, config: AraxysConfig) -> None:
         """Register Malware middleware (between PromptInjection and Honeypot).
@@ -758,6 +771,7 @@ class AraxysShield:
             config=config.telemetry,
             tracer=self._tracer,
             trusted_proxies=config.trusted_proxies,
+            trust_proxy_headers=config.trust_proxy_headers,
         )
 
     def _register_csrf(self, app: FastAPI, config: AraxysConfig) -> None:
@@ -772,6 +786,8 @@ class AraxysShield:
             _CSRFMiddleware,
             config=config.csrf,
             handler=self.csrf_handler,  # type: ignore[arg-type]
+            trusted_proxies=config.trusted_proxies,
+            trust_proxy_headers=config.trust_proxy_headers,
         )
 
     def _register_account_protection(
@@ -791,6 +807,7 @@ class AraxysShield:
             config=config.account_protection,
             on_audit=self._emit_audit,
             trusted_proxies=config.trusted_proxies,
+            trust_proxy_headers=config.trust_proxy_headers,
         )
 
     def _register_ip_access(self, app: FastAPI, config: AraxysConfig) -> None:
@@ -803,6 +820,7 @@ class AraxysShield:
             config=config.ip_control,
             backend=backend,
             trusted_proxies=config.trusted_proxies,
+            trust_proxy_headers=config.trust_proxy_headers,
         )
 
     def _register_brute_force(self, app: FastAPI, config: AraxysConfig) -> None:
@@ -815,6 +833,7 @@ class AraxysShield:
             config=config.brute_force,
             backend=backend,
             trusted_proxies=config.trusted_proxies,
+            trust_proxy_headers=config.trust_proxy_headers,
         )
 
     # ── New v0.3 backend factory methods ──────────────────────────────────

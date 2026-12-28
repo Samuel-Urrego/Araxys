@@ -39,6 +39,36 @@ async def read_body_with_limit(request: Request, max_bytes: int) -> bytes | None
     return body
 
 
+def json_depth_exceeds(body: bytes, max_depth: int) -> bool:
+    """Return True if JSON *body* nests containers deeper than *max_depth*.
+
+    Scans the raw bytes without invoking a recursive JSON parser, so deeply
+    nested payloads (e.g. ``[[[[...]]]]``) are rejected with a controlled
+    400 before ``json.loads`` can raise ``RecursionError``.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for byte in body:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:  # backslash
+                escaped = True
+            elif byte == 0x22:  # quote
+                in_string = False
+            continue
+        if byte == 0x22:
+            in_string = True
+        elif byte in (0x7B, 0x5B):  # { [
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif byte in (0x7D, 0x5D):  # } ]
+            depth -= 1
+    return False
+
+
 def set_content_length(request: Request, length: int) -> None:
     """Update Content-Length in the raw ASGI scope after rewriting a body."""
     headers = [

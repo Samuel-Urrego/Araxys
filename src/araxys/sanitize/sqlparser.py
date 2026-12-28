@@ -273,6 +273,16 @@ class SqlInjectionAnalyzer:
         A leading Markdown heading (``# Heading``) is tokenised as a ``#``
         comment by sqlparse but is ordinary text, not SQL injection.
         """
+        import re
+
+        has_sql_context = bool(
+            re.search(
+                r"""['"=]|\b(?:SELECT|UNION|DROP|DELETE|INSERT|UPDATE|"""
+                r"""ALTER|EXEC|OR|AND|FROM|WHERE|WAITFOR|BENCHMARK|SLEEP)\b""",
+                text,
+                re.IGNORECASE,
+            )
+        )
         for token in tokens:
             if token.ttype in CommentToken:
                 if token.value.lstrip().startswith("#"):
@@ -283,6 +293,10 @@ class SqlInjectionAnalyzer:
                     )
                     if looks_like_markdown:
                         continue
+                # Do not flag ordinary prose/passwords that merely contain
+                # "--" (e.g. "a--b", "long--dash") without any SQL context.
+                if not has_sql_context:
+                    continue
                 findings.append(
                     SqlInjectionFinding(
                         type="comment_injection",

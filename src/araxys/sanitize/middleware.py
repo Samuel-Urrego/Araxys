@@ -17,7 +17,11 @@ from urllib.parse import parse_qs, urlencode
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import JSONResponse, Response
 
-from araxys.core.body import read_body_with_limit, set_content_length
+from araxys.core.body import (
+    json_depth_exceeds,
+    read_body_with_limit,
+    set_content_length,
+)
 from araxys.core.exceptions import SanitizationError
 from araxys.core.ip import get_client_ip
 from araxys.core.types import SecurityEvent, SecurityEventType
@@ -58,10 +62,12 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
         app: Any,
         config: SanitizeConfig,
         trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         super().__init__(app)
         self._config = config
         self._trusted_proxies = trusted_proxies or []
+        self._trust_proxy_headers = trust_proxy_headers
 
     @staticmethod
     def _scan_body_leaves(
@@ -108,7 +114,11 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
     ) -> JSONResponse:
         """Emit a SANITIZE_BLOCKED event, then return a block response."""
         if _event_bus is not None:
-            ip = get_client_ip(request, trusted_proxies=self._trusted_proxies)
+            ip = get_client_ip(
+                request,
+                trusted_proxies=self._trusted_proxies,
+                trust_proxy_headers=self._trust_proxy_headers,
+            )
             await _event_bus.emit(
                 SecurityEvent(
                     event_type=SecurityEventType.SANITIZE_BLOCKED,
@@ -194,6 +204,14 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
         self, request: Request, body: bytes, call_next: RequestResponseEndpoint
     ) -> Response:
         """Sanitize an ``application/json`` body."""
+        if json_depth_exceeds(body, self._config.max_json_depth):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "detail": "Request blocked — malicious content",
+                    "threat_type": "Excessive nesting depth",
+                },
+            )
         try:
             data = json.loads(body)
         except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):

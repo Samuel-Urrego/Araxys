@@ -123,11 +123,16 @@ class CORSMiddleware(BaseHTTPMiddleware):
 
         try:
             parsed = urlsplit(origin)
-        except ValueError:
+            origin_scheme = parsed.scheme.lower()
+            origin_hostname = parsed.hostname
+            origin_port = parsed.port
+        except (ValueError, UnicodeError, TypeError):
+            # Malformed Origin (bad/extra port, invalid host, percent-encoded
+            # port, etc.) is simply untrusted — never let it raise a 500.
             return None
         if (
-            parsed.scheme not in ("http", "https")
-            or not parsed.hostname
+            origin_scheme not in ("http", "https")
+            or not origin_hostname
             or parsed.username is not None
             or parsed.password is not None
             or parsed.path not in ("", "/")
@@ -135,22 +140,23 @@ class CORSMiddleware(BaseHTTPMiddleware):
             or parsed.fragment
         ):
             return None
-        origin_host = parsed.hostname.lower()
-        origin_scheme = parsed.scheme.lower()
-        origin_port = parsed.port
+        origin_host = origin_hostname.lower()
 
         for allowed in allow_origins:
             if "*" not in allowed or "://" not in allowed:
                 continue
             try:
                 pattern = urlsplit(allowed)
-            except ValueError:
+                pattern_scheme = pattern.scheme.lower()
+                pattern_port = pattern.port
+                pattern_hostname = pattern.hostname
+            except (ValueError, UnicodeError, TypeError):
                 continue
-            if pattern.scheme.lower() != origin_scheme:
+            if pattern_scheme != origin_scheme:
                 continue
-            if pattern.port != origin_port:
+            if pattern_port != origin_port:
                 continue
-            pat_host = (pattern.hostname or "").lower()
+            pat_host = (pattern_hostname or "").lower()
             if not pat_host.startswith("*."):
                 continue
             suffix = pat_host[1:]  # ".example.com"

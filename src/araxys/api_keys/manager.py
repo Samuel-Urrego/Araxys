@@ -45,10 +45,15 @@ class APIKeyManager:
         storage: APIKeyStorage,
         on_audit: typing.Callable | None = None,  # type: ignore
         protection_config: AccountProtectionConfig | None = None,
+        *,
+        trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         self._storage = storage
         self._on_audit = on_audit
         self._protection_config = protection_config
+        self.trusted_proxies: list[str] = list(trusted_proxies or [])
+        self.trust_proxy_headers = trust_proxy_headers
 
     @staticmethod
     def _hash_key(raw_key: str) -> str:

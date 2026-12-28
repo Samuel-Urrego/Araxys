@@ -51,6 +51,7 @@ async def resolve_jwt_user(
     *,
     scopes: list[Scope] | None = None,
     trusted_proxies: list[str] | None = None,
+    trust_proxy_headers: bool | None = None,
 ) -> TokenPayload:
     """Shared JWT validation for dependencies and admin/DLQ guards.
 
@@ -88,7 +89,21 @@ async def resolve_jwt_user(
                 detail=_GENERIC_INVALID,
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        client_ip = get_client_ip(request, trusted_proxies=trusted_proxies)
+        proxies = (
+            trusted_proxies
+            if trusted_proxies is not None
+            else getattr(jwt_manager, "trusted_proxies", None)
+        )
+        trust_headers = (
+            trust_proxy_headers
+            if trust_proxy_headers is not None
+            else bool(getattr(jwt_manager, "trust_proxy_headers", False))
+        )
+        client_ip = get_client_ip(
+            request,
+            trusted_proxies=proxies,
+            trust_proxy_headers=trust_headers,
+        )
         user_agent = request.headers.get("user-agent", "")
         expected_bind = compute_bind_hash(client_ip, user_agent)
         if not hmac.compare_digest(payload.bind, expected_bind):
@@ -114,6 +129,7 @@ def require_jwt(
     *scopes: Scope,
     jwt_manager: JWTManager | None = None,
     trusted_proxies: list[str] | None = None,
+    trust_proxy_headers: bool | None = None,
 ) -> Callable[..., TokenPayload]:
     """Create a FastAPI dependency that validates JWT access tokens.
 
@@ -146,6 +162,7 @@ def require_jwt(
             request,
             scopes=list(scopes) if scopes else None,
             trusted_proxies=trusted_proxies,
+            trust_proxy_headers=trust_proxy_headers,
         )
 
     return _dependency  # type: ignore

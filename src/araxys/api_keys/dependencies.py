@@ -38,6 +38,7 @@ def require_api_key(
     *scopes: Scope,
     manager: APIKeyManager | None = None,
     trusted_proxies: list[str] | None = None,
+    trust_proxy_headers: bool | None = None,
 ) -> Callable[..., APIKeyRecord]:
     """Create a FastAPI dependency that validates API keys.
 
@@ -63,7 +64,21 @@ def require_api_key(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Missing API key — provide it in the X-API-Key header",
             )
-        client_ip = get_client_ip(request, trusted_proxies=trusted_proxies)
+        proxies = (
+            trusted_proxies
+            if trusted_proxies is not None
+            else getattr(manager, "trusted_proxies", None)
+        )
+        trust_headers = (
+            trust_proxy_headers
+            if trust_proxy_headers is not None
+            else bool(getattr(manager, "trust_proxy_headers", False))
+        )
+        client_ip = get_client_ip(
+            request,
+            trusted_proxies=proxies,
+            trust_proxy_headers=trust_headers,
+        )
         try:
             return await manager.verify_key(
                 raw_key,

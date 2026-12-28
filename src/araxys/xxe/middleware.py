@@ -14,6 +14,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
 
 from araxys.core.body import read_body_with_limit
+from araxys.core.ip import get_client_ip
 from araxys.core.types import SecurityEvent, SecurityEventType
 from araxys.xxe.scanner import XXEScanner
 
@@ -62,7 +63,13 @@ class XXEMiddleware(BaseHTTPMiddleware):
         XXE detection configuration.
     """
 
-    def __init__(self, app: Any, config: XXEConfig) -> None:  # noqa: ANN401
+    def __init__(
+        self,
+        app: Any,
+        config: XXEConfig,
+        trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
+    ) -> None:  # noqa: ANN401
         super().__init__(app)
         self._config = config
         self._scanner = XXEScanner(config)
@@ -70,6 +77,8 @@ class XXEMiddleware(BaseHTTPMiddleware):
         self._exclude_content_types = frozenset(
             ct.lower() for ct in config.exclude_content_types
         )
+        self._trusted_proxies = trusted_proxies or []
+        self._trust_proxy_headers = trust_proxy_headers
 
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
@@ -112,7 +121,11 @@ class XXEMiddleware(BaseHTTPMiddleware):
         await self._emit_audit_event(
             detection_type=detection_type,
             detail=detail,
-            source_ip=request.client.host if request.client else None,
+            source_ip=get_client_ip(
+                request,
+                trusted_proxies=self._trusted_proxies,
+                trust_proxy_headers=self._trust_proxy_headers,
+            ),
         )
 
         return JSONResponse(

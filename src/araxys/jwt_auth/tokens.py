@@ -89,12 +89,17 @@ class JWTManager:
         storage: TokenStorage,
         on_audit: typing.Callable | None = None,  # type: ignore
         jwks_store: JWKSStore | None = None,
+        *,
+        trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         self._config = config
         self._secret_key = secret_key
         self._storage = storage
         self._on_audit = on_audit
         self._jwks_store = jwks_store
+        self.trusted_proxies: list[str] = list(trusted_proxies or [])
+        self.trust_proxy_headers = trust_proxy_headers
 
     def _get_signing_key(self) -> str:
         """Return the key to use for token signing based on the algorithm.

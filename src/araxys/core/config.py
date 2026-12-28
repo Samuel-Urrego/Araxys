@@ -263,6 +263,15 @@ class SanitizeConfig(BaseModel):
         ge=1,
         description="Max recursion depth for nested payload scanning",
     )
+    max_json_depth: int = Field(
+        default=64,
+        ge=8,
+        le=256,
+        description=(
+            "Maximum JSON container nesting depth accepted before parsing "
+            "(deeper JSON bodies are rejected with 400)"
+        ),
+    )
     max_body_bytes: int = Field(
         default=10_485_760,
         ge=1,
@@ -1046,6 +1055,15 @@ class PromptInjectionConfig(BaseModel):
         ge=1,
         description="Maximum request body bytes buffered by the middleware",
     )
+    max_json_depth: int = Field(
+        default=64,
+        ge=8,
+        le=256,
+        description=(
+            "Maximum JSON container nesting depth accepted before parsing "
+            "(deeper JSON bodies are rejected with 400)"
+        ),
+    )
     file_scanning: FileScanConfig = Field(
         default_factory=FileScanConfig,
         description="Configuration for file-based scanning (PDF, Office, images)",
@@ -1462,6 +1480,15 @@ class AraxysConfig(BaseSettings):
             "X-Forwarded-For is only honoured when the direct client IP "
             "belongs to one of these ranges. Leave empty to NEVER trust "
             "X-Forwarded-For (secure default)."
+        ),
+    )
+    trust_proxy_headers: bool = Field(
+        default=False,
+        description=(
+            "Explicit opt-in to parse X-Forwarded-For from any peer even "
+            "without trusted_proxies (rightmost untrusted hop). Default "
+            "False: forwarding headers are never trusted for rate limits, "
+            "lockouts, bans, audit IPs or API-key IP ACLs."
         ),
     )
 

@@ -76,7 +76,17 @@ def _require_dlq_admin(
                 await api_key_manager.verify_key(
                     raw_key,
                     [Scope.ADMIN],
-                    client_ip=get_client_ip(request),
+                    client_ip=get_client_ip(
+                        request,
+                        trusted_proxies=getattr(
+                            api_key_manager, "trusted_proxies", None
+                        ),
+                        trust_proxy_headers=bool(
+                            getattr(
+                                api_key_manager, "trust_proxy_headers", False
+                            )
+                        ),
+                    ),
                 )
             except InvalidAPIKey as exc:
                 raise HTTPException(

@@ -1,4 +1,4 @@
-# Configuration reference (v0.14.1)
+# Configuration reference (v0.14.2)
 
 `AraxysConfig` is a Pydantic Settings model. Every field can be set in Python, via
 environment variables, or both.
@@ -38,7 +38,8 @@ Unknown nested keys are rejected by Pydantic. In particular the IP access block 
 |---|---|---|---|
 | `secret_key` | `str` (min 32) | **required** | Signs JWTs and derives audit encryption keys |
 | `redis_url` | `str \| None` | `None` | Shared backend for rate limit, bans, JWT blacklist, API keys, sessions; in-memory if unset |
-| `trusted_proxies` | `list[str]` | `[]` | Peers whose `X-Forwarded-For` is honoured (rightmost untrusted hop); empty = never trust the header |
+| `trusted_proxies` | `list[str]` | `[]` | Peers whose `X-Forwarded-For` is honoured (rightmost untrusted hop); empty = never trust the header. Also disable uvicorn proxy headers (`proxy_headers=False`) for direct exposure |
+| `trust_proxy_headers` | `bool` | `False` | Explicit opt-in to parse `X-Forwarded-For` from any peer even without `trusted_proxies`; default ignores all forwarding headers for rate limits, bans, lockouts, API-key IP ACLs, honeypot and audit IP |
 
 Each remaining field is a config object (or `None` = disabled). Enabled out of the box:
 `rate_limit`, `honeypot`, `secure_headers`, `sanitize`, `audit`, plus CORS (always
@@ -125,6 +126,7 @@ Hitting a trap route registers the IP in the rate-limit backend; later requests 
 | `block_sqli` | `True` | sqlparse analyzer + regex tautology patterns → `400` |
 | `strip_xss` | `True` | XSS patterns (entity-decoded URI checks) + tag/attribute cleaning with `bleach`; JSON keys, form and multipart text fields included |
 | `max_depth` | `10` | Recursive scan depth for nested JSON |
+| `max_json_depth` | `64` | Raw JSON container depth cap before `json.loads`; deeper bodies → `400` (also enforced by prompt-injection middleware) |
 | `max_body_bytes` | `10_485_760` | Streaming body cap (incl. chunked/multipart); larger bodies → `413` |
 | `exclude_paths` | `[]` | e.g. upload endpoints |
 | `scan_query_params` | `True` | |

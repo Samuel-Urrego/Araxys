@@ -249,11 +249,13 @@ class BruteForceMiddleware(BaseHTTPMiddleware):
         config: BruteForceConfig,
         backend: BruteForceBackend,
         trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         super().__init__(app)
         self._config = config
         self._backend = backend
         self._trusted_proxies = trusted_proxies or []
+        self._trust_proxy_headers = trust_proxy_headers
 
     def _is_protected_path(self, path: str) -> bool:
         return any(
@@ -268,7 +270,11 @@ class BruteForceMiddleware(BaseHTTPMiddleware):
     def _lockout_key(self, identifier: str, request: Request) -> str:
         if self._config.lockout_scope == "identifier":
             return identifier
-        ip = get_client_ip(request, trusted_proxies=self._trusted_proxies)
+        ip = get_client_ip(
+            request,
+            trusted_proxies=self._trusted_proxies,
+            trust_proxy_headers=self._trust_proxy_headers,
+        )
         return f"{identifier}|{ip}"
 
     async def dispatch(

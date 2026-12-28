@@ -51,11 +51,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         backend: RateLimitBackend,
         config: RateLimitConfig,
         trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         super().__init__(app)
         self._limiter = RateLimiter(backend=backend, config=config)
         self._config = config
         self._trusted_proxies = trusted_proxies or []
+        self._trust_proxy_headers = trust_proxy_headers
 
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
@@ -66,7 +68,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if await self._limiter.is_path_excluded(path):
             return await call_next(request)
 
-        ip = get_client_ip(request, trusted_proxies=self._trusted_proxies)
+        ip = get_client_ip(
+            request,
+            trusted_proxies=self._trusted_proxies,
+            trust_proxy_headers=self._trust_proxy_headers,
+        )
 
         # Extract identity when per-user or per-key tracking is enabled
         # (graceful fallback to None if headers are missing)

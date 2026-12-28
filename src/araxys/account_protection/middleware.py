@@ -59,11 +59,13 @@ class AccountProtectionMiddleware(BaseHTTPMiddleware):
         config: AccountProtectionConfig,
         on_audit: Callable[[SecurityEvent], Coroutine[Any, Any, None]] | None = None,
         trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         super().__init__(app)
         self._config = config
         self._on_audit = on_audit
         self._trusted_proxies = trusted_proxies or []
+        self._trust_proxy_headers = trust_proxy_headers
         self._detector = (
             EnumerationDetector.from_config(config)
             if config.enabled
@@ -155,7 +157,11 @@ class AccountProtectionMiddleware(BaseHTTPMiddleware):
     async def _track_enumeration(self, request: Request) -> None:
         """Record a 401 failure and emit an event if threshold exceeded."""
         identifier = request.url.path
-        ip = get_client_ip(request, trusted_proxies=self._trusted_proxies)
+        ip = get_client_ip(
+            request,
+            trusted_proxies=self._trusted_proxies,
+            trust_proxy_headers=self._trust_proxy_headers,
+        )
 
         assert self._detector is not None  # checked before calling
         detected = await self._detector.record_failure(identifier, ip)

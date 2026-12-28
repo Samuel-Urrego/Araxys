@@ -52,10 +52,14 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         app: Any,
         config: CSRFConfig,
         handler: CSRFHandler,
+        trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         super().__init__(app)
         self._config = config
         self._handler = handler
+        self._trusted_proxies = trusted_proxies or []
+        self._trust_proxy_headers = trust_proxy_headers
 
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
@@ -125,7 +129,13 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         """Emit a security event to the global event bus."""
         if _event_bus is None:
             return
-        ip = request.client.host if request.client else "unknown"
+        from araxys.core.ip import get_client_ip
+
+        ip = get_client_ip(
+            request,
+            trusted_proxies=self._trusted_proxies,
+            trust_proxy_headers=self._trust_proxy_headers,
+        )
         event = SecurityEvent(
             event_type=SecurityEventType.CSRF_VALIDATION_FAILED,
             severity="warning",

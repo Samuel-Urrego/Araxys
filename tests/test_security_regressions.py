@@ -40,6 +40,7 @@ from araxys.core.config import (
     CORSConfig,
     JWTConfig,
     MFAConfig,
+    PromptInjectionConfig,
     RateLimitConfig,
     SanitizeConfig,
     SecureHeadersConfig,
@@ -66,11 +67,13 @@ from araxys.headers.middleware import SecureHeadersMiddleware
 from araxys.jwt_auth.dependencies import require_jwt
 from araxys.jwt_auth.storage import InMemoryJWKSStore, InMemoryTokenStorage
 from araxys.jwt_auth.tokens import JWTManager
+from araxys.malware.detectors import detect_magic_bytes_mismatch
 from araxys.malware.middleware import MalwareMiddleware
 from araxys.mfa.dependencies import verify_recovery_code
 from araxys.mfa.manager import MFAManager
 from araxys.mfa.totp import TOTP
 from araxys.oauth.router import _StateStore, create_oauth_router
+from araxys.prompt_injection.middleware import PromptInjectionMiddleware
 from araxys.rate_limit.backends import InMemoryBackend, RedisBackend
 from araxys.rate_limit.limiter import RateLimiter
 from araxys.rate_limit.middleware import RateLimitMiddleware
@@ -88,6 +91,7 @@ def _request(
     *,
     client_ip: str = "10.0.0.5",
     headers: dict[str, str] | None = None,
+    port: int = 50000,
 ) -> Request:
     raw = [
         (k.lower().encode(), v.encode()) for k, v in (headers or {}).items()
@@ -99,7 +103,7 @@ def _request(
         "headers": raw,
         "http_version": "1.1",
         "scheme": "http",
-        "client": (client_ip, 50000),
+        "client": (client_ip, port),
         "server": ("test", 80),
         "query_string": b"",
         "extensions": {},
@@ -1023,11 +1027,27 @@ class TestWebhookSecurityRegressions:
             session=SessionConfig(enabled=True),
             webhooks=WebhookConfig(
                 enabled=True,
-                urls={"rate_limit_exceeded": ["https://hooks.example.com/x"]},
+                urls={},
             ),
         )
         shield = AraxysShield(app, cfg)
         assert shield.event_bus is not None
+        # Clean up module-level bus references set by shield init so later
+        # async tests don't inherit a task from this loop-less construction.
+        import importlib
+
+        for mod_name in (
+            "araxys.brute_force.limiter",
+            "araxys.csrf.middleware",
+            "araxys.graphql.middleware",
+            "araxys.headers.audit_middleware",
+            "araxys.honeypot.trap",
+            "araxys.ip_access.middleware",
+            "araxys.rate_limit.middleware",
+            "araxys.sanitize.middleware",
+            "araxys.xxe.middleware",
+        ):
+            importlib.import_module(mod_name).__dict__["_event_bus"] = None
 
 
 # ── CORS / OAuth / headers ───────────────────────────────────────────────
@@ -1258,3 +1278,448 @@ class TestIntegrationRegressions:
         )
         assert proc.returncode == 0, proc.stderr
         assert "ok" in proc.stdout
+
+
+# ── 0.14.2 retest regressions ────────────────────────────────────────────
+
+
+class TestRetestRegressions:
+    def test_xff_default_ignored_and_rewrite_sentinel(self) -> None:
+        # Default: forwarding headers are ignored entirely; real peer is used.
+        req = _request(
+            client_ip="127.0.0.1",
+            headers={"x-forwarded-for": "203.0.113.9"},
+        )
+        assert get_client_ip(req) == "127.0.0.1"
+        assert get_client_ip(req, trusted_proxies=[]) == "127.0.0.1"
+
+        # Simulates uvicorn ProxyHeadersMiddleware having overwritten
+        # scope['client'] from XFF (port 0): spoofed values must collapse to
+        # one non-attacker-chosen identity, not become separate buckets.
+        rewritten_a = _request(
+            client_ip="203.0.113.1",
+            port=0,
+            headers={"x-forwarded-for": "203.0.113.1"},
+        )
+        rewritten_b = _request(
+            client_ip="203.0.113.2",
+            port=0,
+            headers={"x-forwarded-for": "203.0.113.2"},
+        )
+        assert get_client_ip(rewritten_a) == "unknown"
+        assert get_client_ip(rewritten_b) == "unknown"
+
+        # Explicit opt-in parses the rightmost valid untrusted hop.
+        req2 = _request(
+            client_ip="127.0.0.1",
+            headers={"x-forwarded-for": "1.1.1.1, bogus, 203.0.113.7"},
+        )
+        assert (
+            get_client_ip(req2, trust_proxy_headers=True) == "203.0.113.7"
+        )
+
+    async def test_xff_default_does_not_evade_rate_limit_or_ban(self) -> None:
+        backend = InMemoryBackend()
+        app = FastAPI()
+
+        @app.get("/data")
+        async def data() -> dict[str, str]:
+            return {"ok": "1"}
+
+        app.add_middleware(
+            RateLimitMiddleware,
+            backend=backend,
+            config=RateLimitConfig(
+                max_requests=1,
+                window_seconds=60,
+                ban_threshold=1,
+                ban_duration_seconds=30,
+            ),
+        )
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            r1 = await c.get(
+                "/data", headers={"X-Forwarded-For": "203.0.113.10"}
+            )
+            r2 = await c.get(
+                "/data", headers={"X-Forwarded-For": "203.0.113.11"}
+            )
+            r3 = await c.get(
+                "/data", headers={"X-Forwarded-For": "203.0.113.12"}
+            )
+        assert r1.status_code == 200
+        assert r2.status_code == 429
+        assert r3.status_code == 429
+        assert await backend.is_banned("127.0.0.1")
+        assert not await backend.is_banned("203.0.113.10")
+
+    async def test_xff_default_does_not_bypass_lockout(self) -> None:
+        app = FastAPI()
+        backend = InMemoryBruteForceBackend()
+
+        @app.post("/login")
+        async def login() -> JSONResponse:
+            return JSONResponse(status_code=401, content={"detail": "no"})
+
+        app.add_middleware(
+            BruteForceMiddleware,
+            config=BruteForceConfig(max_attempts=2, lockout_duration_seconds=60),
+            backend=backend,
+        )
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            for xff in ("203.0.113.1", "203.0.113.2"):
+                r = await c.post(
+                    "/login",
+                    json={"username": "victim"},
+                    headers={"X-Forwarded-For": xff},
+                )
+                assert r.status_code == 401
+            # Fresh XFF does not reset the lockout bucket.
+            locked = await c.post(
+                "/login",
+                json={"username": "victim"},
+                headers={"X-Forwarded-For": "203.0.113.99"},
+            )
+            assert locked.status_code == 423
+
+    async def test_trusted_proxy_xff_resolves_lockout_identity(self) -> None:
+        app = FastAPI()
+        backend = InMemoryBruteForceBackend()
+
+        @app.post("/login")
+        async def login() -> JSONResponse:
+            return JSONResponse(status_code=401, content={"detail": "no"})
+
+        app.add_middleware(
+            BruteForceMiddleware,
+            config=BruteForceConfig(max_attempts=1, lockout_duration_seconds=60),
+            backend=backend,
+            trusted_proxies=["127.0.0.1"],
+        )
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            r1 = await c.post(
+                "/login",
+                json={"username": "u"},
+                headers={"X-Forwarded-For": "198.51.100.1"},
+            )
+            assert r1.status_code == 401
+            same_ip = await c.post(
+                "/login",
+                json={"username": "u"},
+                headers={"X-Forwarded-For": "198.51.100.1"},
+            )
+            assert same_ip.status_code == 423
+            other_ip = await c.post(
+                "/login",
+                json={"username": "u"},
+                headers={"X-Forwarded-For": "198.51.100.2"},
+            )
+            assert other_ip.status_code == 401
+
+    async def test_api_key_allowed_ips_respects_xff_trust_config(self) -> None:
+        storage = InMemoryAPIKeyStorage()
+        untrusted_mgr = APIKeyManager(storage)
+        key = await untrusted_mgr.create_key(
+            "alice", [Scope.READ], allowed_ips=["10.0.0.0/8"]
+        )
+
+        def make_app(manager: APIKeyManager) -> FastAPI:
+            app = FastAPI()
+
+            @app.get("/x")
+            async def x(
+                record: Any = Depends(
+                    require_api_key(Scope.READ, manager=manager)
+                ),
+            ) -> dict[str, str]:
+                return {"owner": record.owner}
+
+            return app
+
+        transport = ASGITransport(app=make_app(untrusted_mgr))
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            denied = await c.get(
+                "/x",
+                headers={
+                    "X-API-Key": key.raw_key,
+                    "X-Forwarded-For": "10.1.2.3",
+                },
+            )
+            assert denied.status_code == 403
+
+        trusted_mgr = APIKeyManager(
+            InMemoryAPIKeyStorage(), trusted_proxies=["127.0.0.1"]
+        )
+        key2 = await trusted_mgr.create_key(
+            "alice", [Scope.READ], allowed_ips=["10.0.0.0/8"]
+        )
+        transport2 = ASGITransport(app=make_app(trusted_mgr))
+        async with AsyncClient(transport=transport2, base_url="http://test") as c:
+            allowed = await c.get(
+                "/x",
+                headers={
+                    "X-API-Key": key2.raw_key,
+                    "X-Forwarded-For": "10.1.2.3",
+                },
+            )
+            assert allowed.status_code == 200
+
+    async def test_honeypot_ban_and_audit_ip_ignore_untrusted_xff(
+        self, tmp_path: Path
+    ) -> None:
+        app = FastAPI()
+        shield = AraxysShield(
+            app,
+            AraxysConfig(
+                secret_key=SECRET,
+                audit=AuditConfig(
+                    encrypt=False, log_file=str(tmp_path / "a.log")
+                ),
+            ),
+        )
+        assert shield.audit_logger is not None
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            r = await c.get(
+                "/.env", headers={"X-Forwarded-For": "203.0.113.77"}
+            )
+        assert r.status_code == 200  # fake trap response
+        entries = shield.audit_logger.read_entries()
+        trap_entries = [
+            e for e in entries if e["event_type"] == "honeypot_triggered"
+        ]
+        assert trap_entries
+        assert trap_entries[0]["ip_address"] == "127.0.0.1"
+        assert await shield.rate_backend.is_banned("127.0.0.1")  # type: ignore[attr-defined]
+        assert not await shield.rate_backend.is_banned("203.0.113.77")  # type: ignore[attr-defined]
+
+    async def test_deep_json_rejected_before_parsing(self) -> None:
+        body = ("[" * 1000 + "0" + "]" * 1000).encode()
+        headers = {"Content-Type": "application/json"}
+
+        app_prompt = FastAPI()
+
+        @app_prompt.post("/x")
+        async def x1() -> dict[str, str]:
+            return {"ok": "1"}
+
+        app_prompt.add_middleware(
+            PromptInjectionMiddleware,
+            config=PromptInjectionConfig(),
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=app_prompt), base_url="http://test"
+        ) as c:
+            r1 = await c.post("/x", content=body, headers=headers)
+            assert r1.status_code == 400
+
+        app_san = FastAPI()
+
+        @app_san.post("/x")
+        async def x2() -> dict[str, str]:
+            return {"ok": "1"}
+
+        app_san.add_middleware(SanitizeMiddleware, config=SanitizeConfig())
+        async with AsyncClient(
+            transport=ASGITransport(app=app_san), base_url="http://test"
+        ) as c:
+            r2 = await c.post("/x", content=body, headers=headers)
+            assert r2.status_code == 400
+
+        app_shield = FastAPI()
+        AraxysShield(
+            app_shield,
+            AraxysConfig(
+                secret_key=SECRET,
+                prompt_injection=PromptInjectionConfig(),
+            ),
+        )
+
+        @app_shield.post("/x")
+        async def x3() -> dict[str, str]:
+            return {"ok": "1"}
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app_shield), base_url="http://test"
+        ) as c:
+            r3 = await c.post("/x", content=body, headers=headers)
+            assert r3.status_code == 400
+
+    async def test_malformed_origin_returns_400_not_500(self) -> None:
+        app = FastAPI()
+
+        @app.get("/healthz")
+        async def health() -> dict[str, str]:
+            return {"status": "ok"}
+
+        app.add_middleware(
+            CORSMiddleware,
+            cors_config=CORSConfig(
+                allow_origins=["http://127.0.0.1:8010"],
+                allow_methods=["GET", "OPTIONS"],
+            ),
+        )
+        malformed = [
+            "http://127.0.0.1:8010.evil.example",
+            "http://127.0.0.1:8010:80",
+            "http://127.0.0.1:abc",
+            "http://127.0.0.1:99999",
+            "http://127.0.0.1:8010%2f.evil.example",
+            "http://[::1",
+        ]
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            ok = await c.get(
+                "/healthz", headers={"Origin": "http://127.0.0.1:8010"}
+            )
+            assert ok.status_code == 200
+            assert (
+                ok.headers.get("access-control-allow-origin")
+                == "http://127.0.0.1:8010"
+            )
+            for origin in malformed:
+                r = await c.get("/healthz", headers={"Origin": origin})
+                assert r.status_code == 400, origin
+                assert "access-control-allow-origin" not in r.headers
+
+    def test_magic_bytes_mz_benign_text_vs_executable(self) -> None:
+        assert (
+            detect_magic_bytes_mismatch(
+                b"MZ is a common abbreviation in engineering.\n",
+                filename="mz1.txt",
+            )
+            is None
+        )
+        assert (
+            detect_magic_bytes_mismatch(b"MZ\n", filename="mz2.txt") is None
+        )
+        assert (
+            detect_magic_bytes_mismatch(
+                b"mz is lowercase prose", filename="mz3.txt"
+            )
+            is None
+        )
+        assert (
+            detect_magic_bytes_mismatch(
+                b"MZ\x90\x00", filename="mz4.txt"
+            )
+            is not None
+        )
+        assert (
+            detect_magic_bytes_mismatch(
+                b"mz\x90\x00\x03", filename="mz5.txt"
+            )
+            is not None
+        )
+        pe = bytearray(b"MZ" + b"\x00" * 100)
+        pe[0x3C:0x40] = b"PE\x00\x00"
+        assert (
+            detect_magic_bytes_mismatch(bytes(pe), filename="mz6.txt")
+            is not None
+        )
+
+    async def test_malware_middleware_mz_text_allowed_binary_blocked(
+        self,
+    ) -> None:
+        from araxys.core.config import MalwareConfig
+
+        app = FastAPI()
+
+        @app.post("/upload")
+        async def upload(file: UploadFile = File(...)) -> dict[str, str]:
+            data = await file.read()
+            return {"data": data.decode("utf-8", "replace")}
+
+        app.add_middleware(
+            MalwareMiddleware, config=MalwareConfig(enabled=True)
+        )
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            benign = await c.post(
+                "/upload",
+                files={
+                    "file": (
+                        "mz1.txt",
+                        b"MZ is a common abbreviation.\n",
+                        "text/plain",
+                    )
+                },
+            )
+            assert benign.status_code == 200
+            binary = await c.post(
+                "/upload",
+                files={
+                    "file": ("mz2.txt", b"MZ\x90\x00", "text/plain")
+                },
+            )
+            assert binary.status_code == 400
+
+    async def test_query_params_sqli_blocked_and_benign_punctuation_allowed(
+        self,
+    ) -> None:
+        app = FastAPI()
+
+        @app.get("/notes")
+        async def notes() -> dict[str, str]:
+            return {"ok": "1"}
+
+        @app.post("/notes")
+        async def create_note() -> dict[str, str]:
+            return {"ok": "1"}
+
+        @app.post("/login")
+        async def login() -> dict[str, str]:
+            return {"ok": "1"}
+
+        app.add_middleware(
+            SanitizeMiddleware,
+            config=SanitizeConfig(
+                check_command_injection=True,
+                block_sqli=True,
+            ),
+        )
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            for payload in (
+                "' OR '1'='1",
+                "' OR 1=1--",
+                "hello' UNION SELECT 1,2,3--",
+                "' AND 1=randomblob(500000000)--",
+            ):
+                r = await c.get("/notes", params={"q": payload})
+                assert r.status_code == 400, payload
+            r_tag = await c.get("/notes", params={"tag": "a' UNION SELECT 1--"})
+            assert r_tag.status_code == 400
+
+            # Benign punctuation must not trip SQLi/shell false positives.
+            for benign in ("don't", "long--dash", "x=1; y=2"):
+                r = await c.get("/notes", params={"q": benign})
+                assert r.status_code == 200, benign
+            body = {"title": "a;b", "body": "x; y"}
+            assert (await c.post("/notes", json=body)).status_code == 200
+            body2 = {"title": "long--dash", "body": "a -- b"}
+            assert (await c.post("/notes", json=body2)).status_code == 200
+            login_resp = await c.post(
+                "/login", json={"username": "u", "password": "a--b"}
+            )
+            assert login_resp.status_code == 200
+            assert (
+                await c.post(
+                    "/login",
+                    json={"username": "u", "password": "x=1; y=2"},
+                )
+            ).status_code == 200
+            # Real shell/SQLi attempts still blocked
+            assert (
+                await c.post(
+                    "/login", json={"username": "u", "password": "foo;id"}
+                )
+            ).status_code == 400
+            assert (
+                await c.post(
+                    "/login",
+                    json={"username": "u", "password": "' OR 1=1--"},
+                )
+            ).status_code == 400

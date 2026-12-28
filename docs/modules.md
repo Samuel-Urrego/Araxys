@@ -1,4 +1,4 @@
-# Module reference (v0.14.1)
+# Module reference (v0.14.2)
 
 Detailed behaviour of every module shipped in `src/araxys/`, with the defaults that matter.
 For every configuration field see [configuration.md](configuration.md); for the threat model,
@@ -53,8 +53,10 @@ config = AraxysConfig(
 
 - Modes: `allow` (default-deny), `block` (default-allow), `hybrid`; CIDR support for IPv4 and
   IPv6.
-- `X-Forwarded-For` is honoured only when the direct peer is in `trusted_proxies`; it is
-  walked from the right (first untrusted hop).
+- `X-Forwarded-For` is honoured only when the direct peer is in `trusted_proxies` or
+  `trust_proxy_headers=True`; it is walked from the right (first untrusted valid hop).
+  Default ignores all forwarding headers for rate limits, bans, lockouts, API-key IP ACLs,
+  honeypot and audit IP. Disable uvicorn proxy headers for direct exposure.
 - Backends: in-memory or Redis (`ip_control.redis_url`, or the shared pool from
   `db_security`). Blocked requests get `403`.
 

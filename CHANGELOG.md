@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.14.2 — 2026-12-28 (blind re-test security patch)
+
+Follow-up to the 2026-12-27 patch after the blind re-test. All 2,021 tests pass (11 new
+retest regression tests).
+
+- **X-Forwarded-For / IP trust (R1 regression + F3):** added explicit
+  `AraxysConfig.trust_proxy_headers` (default `False`). Forwarding headers are never used
+  for rate limits, bans, lockouts, API-key IP ACLs, honeypot bans or audit IPs unless
+  `trusted_proxies` or `trust_proxy_headers` is explicitly configured. The flag is threaded
+  through every middleware, API-key/JWT managers and admin/DLQ routers. `get_client_ip()`
+  tolerates `ip:port`/`[ipv6]:port`, ignores malformed entries, walks right-to-left skipping
+  trusted hops, and refuses an `X-Forwarded-For`-rewritten `scope["client"]` (e.g. uvicorn's
+  default `ProxyHeadersMiddleware`) by collapsing it to `unknown` instead of an
+  attacker-chosen IP. **Lab action:** use `uvicorn` with `proxy_headers=False` /
+  `--no-proxy-headers` (or `forwarded_allow_ips=""`) for direct loopback exposure; keep
+  `trusted_proxies=[]`.
+- **Deep JSON nesting 500 (RT3 F-04):** added non-recursive `json_depth_exceeds()` body guard
+  (`max_json_depth=64`) used by both `SanitizeMiddleware` and `PromptInjectionMiddleware`
+  before `json.loads`; deep payloads return controlled `400` instead of `RecursionError`/500.
+- **Malformed `Origin` 500 (RT3 R-01):** CORS origin parsing now guards `urlsplit`,
+  `hostname` and `.port` (`ValueError`/`UnicodeError`/`TypeError`) and returns `400 Origin
+  not allowed` instead of 500 for invalid/extra/out-of-range ports and malformed hosts.
+- **`magic_bytes` MZ false positive (RT2 new):** MZ/mz in plain text is no longer treated as
+  PE; detection requires a real binary executable shape (ELF, PE signature at `0x3c`, or
+  NUL/control/non-ASCII bytes after MZ/mz) and is case-consistent for binary payloads.
+- **Query-param SQLi WAF gap (RT2 F3 partial):** `scan_query_params()` now applies
+  `detect_sqli` when `block_sqli=True`, covering `q`/`tag` SQLi-looking payloads; benign
+  punctuation `;`/`--` in prose/note content/passwords no longer trips shell/SQL-comment
+  detectors while command/SQLi payloads remain blocked.
+- **Registration enumeration (RT1 F6 / RT3 O-02):** documented the app-level uniform-`202`
+  strategy (library has no auth routes and cannot change 201/409 semantics); accepted as an
+  owner/consumer decision.
+
 ## 0.14.1 — 2026-12-27 (security patch release)
 
 Fixes the High/Medium/Low findings from the 2026-12-27 Araxys security audit,
