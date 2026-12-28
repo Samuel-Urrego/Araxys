@@ -48,7 +48,7 @@ wheels = [
 
 [[package]]
 name = "araxys"
-version = "0.13.0"
+version = "0.14.3"
 source = { editable = "." }
 dependencies = [
     { name = "bleach" },

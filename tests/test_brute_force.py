@@ -219,7 +219,7 @@ class TestBruteForceMiddleware:
                 )
                 assert resp.status_code == 401
 
-            assert await backend.get_attempts("testuser") == 3
+            assert await backend.get_attempts("testuser|127.0.0.1") == 3
 
             # Successful login
             resp = await client.post(
@@ -229,7 +229,7 @@ class TestBruteForceMiddleware:
             assert resp.status_code == 200
 
             # Counter should be reset
-            assert await backend.get_attempts("testuser") == 0
+            assert await backend.get_attempts("testuser|127.0.0.1") == 0
 
     async def test_different_identifiers_tracked_separately(self) -> None:
         """Middleware should track different identifiers separately."""

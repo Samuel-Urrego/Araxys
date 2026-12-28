@@ -45,10 +45,15 @@ class APIKeyManager:
         storage: APIKeyStorage,
         on_audit: typing.Callable | None = None,  # type: ignore
         protection_config: AccountProtectionConfig | None = None,
+        *,
+        trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         self._storage = storage
         self._on_audit = on_audit
         self._protection_config = protection_config
+        self.trusted_proxies: list[str] = list(trusted_proxies or [])
+        self.trust_proxy_headers = trust_proxy_headers
 
     @staticmethod
     def _hash_key(raw_key: str) -> str:
@@ -139,6 +144,7 @@ class APIKeyManager:
             scopes=record.scopes,
             expires_at=expires_at,
             owner=owner,
+            allowed_ips=record.allowed_ips,
         )
 
     async def verify_key(
@@ -162,9 +168,24 @@ class APIKeyManager:
             If the key is invalid, expired, revoked, or lacks required scopes.
         """
         prefix = raw_key[:8]
-        record = await self._storage.get_by_prefix(prefix)
+        # A prefix is a lookup hint only — collisions must not overwrite or
+        # shadow each other, so verify the hash against every record stored
+        # under this prefix.
+        records: list[APIKeyRecord]
+        if hasattr(self._storage, "get_by_prefix_all"):
+            records = await self._storage.get_by_prefix_all(prefix)
+        else:
+            single = await self._storage.get_by_prefix(prefix)
+            records = [single] if single is not None else []
 
-        if record is None:
+        record: APIKeyRecord | None = None
+        key_hash = self._hash_key(raw_key)
+        for candidate in records:
+            if hmac.compare_digest(candidate.key_hash, key_hash):
+                record = candidate
+                break
+
+        if not records:
             logger.warning("api_key.not_found", prefix=prefix)
             if self._on_audit:
                 await self._on_audit(
@@ -184,7 +205,7 @@ class APIKeyManager:
             raise InvalidAPIKey("Invalid API key")
 
         # Verify hash (constant-time comparison to prevent timing attacks)
-        if not hmac.compare_digest(record.key_hash, self._hash_key(raw_key)):
+        if record is None:
             logger.warning("api_key.hash_mismatch", prefix=prefix)
             if self._on_audit:
                 await self._on_audit(
@@ -212,11 +233,10 @@ class APIKeyManager:
                 )
                 raise InvalidAPIKey("Insufficient permissions")
 
-        # Check IP restriction
-        if (
-            record.allowed_ips
-            and client_ip
-            and not self._ip_matches(client_ip, record.allowed_ips)
+        # Check IP restriction — fail closed when a key has allowed_ips and
+        # the caller could not supply/matching a client IP.
+        if record.allowed_ips and (
+            not client_ip or not self._ip_matches(client_ip, record.allowed_ips)
         ):
             logger.warning("api_key.ip_restricted", prefix=prefix, ip=client_ip)
             raise InvalidAPIKey("API key not allowed from this IP")
@@ -230,11 +250,16 @@ class APIKeyManager:
                 )
             )
 
-        # Update last_used_at
-        record = record.model_copy(
-            update={"last_used_at": datetime.now(UTC)}
-        )
-        await self._storage.store(record)
+        # Update last_used_at without resurrecting concurrently revoked keys
+        now = datetime.now(UTC)
+        if hasattr(self._storage, "update_last_used"):
+            await self._storage.update_last_used(
+                record.prefix, record.key_hash, now
+            )
+            record = record.model_copy(update={"last_used_at": now})
+        else:
+            record = record.model_copy(update={"last_used_at": now})
+            await self._storage.store(record)
 
         return record
 

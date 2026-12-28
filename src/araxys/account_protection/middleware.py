@@ -58,10 +58,14 @@ class AccountProtectionMiddleware(BaseHTTPMiddleware):
         app: Any,
         config: AccountProtectionConfig,
         on_audit: Callable[[SecurityEvent], Coroutine[Any, Any, None]] | None = None,
+        trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         super().__init__(app)
         self._config = config
         self._on_audit = on_audit
+        self._trusted_proxies = trusted_proxies or []
+        self._trust_proxy_headers = trust_proxy_headers
         self._detector = (
             EnumerationDetector.from_config(config)
             if config.enabled
@@ -118,22 +122,46 @@ class AccountProtectionMiddleware(BaseHTTPMiddleware):
             chunks.append(chunk)
         body_bytes = b"".join(chunks)
 
+        # Drop stale framing/content headers; rebuilt responses recompute them.
+        safe_headers = {
+            k: v
+            for k, v in response.headers.items()
+            if k.lower() not in ("content-length", "content-type")
+        }
         try:
             parsed = json.loads(body_bytes)
         except (json.JSONDecodeError, ValueError, TypeError):
-            return response
+            # Preserve the original non-JSON body instead of returning an
+            # empty drained response with a stale Content-Length.
+            return Response(
+                content=body_bytes,
+                status_code=response.status_code,
+                headers=safe_headers,
+                media_type=response.media_type,
+            )
+        if not isinstance(parsed, dict):
+            return Response(
+                content=body_bytes,
+                status_code=response.status_code,
+                headers=safe_headers,
+                media_type=response.media_type,
+            )
 
         parsed["detail"] = self._config.generic_unauthorized_message
         return JSONResponse(
             content=parsed,
             status_code=response.status_code,
-            headers=dict(response.headers),
+            headers=safe_headers,
         )
 
     async def _track_enumeration(self, request: Request) -> None:
         """Record a 401 failure and emit an event if threshold exceeded."""
         identifier = request.url.path
-        ip = get_client_ip(request)
+        ip = get_client_ip(
+            request,
+            trusted_proxies=self._trusted_proxies,
+            trust_proxy_headers=self._trust_proxy_headers,
+        )
 
         assert self._detector is not None  # checked before calling
         detected = await self._detector.record_failure(identifier, ip)

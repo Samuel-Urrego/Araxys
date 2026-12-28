@@ -34,12 +34,14 @@ class EnumerationDetector:
         self._attempts: dict[str, list[float]] = {}
 
     @classmethod
-    def from_config(cls, config: AccountProtectionConfig) -> EnumerationDetector:
-        """Create a detector from an ``AccountProtectionConfig``.
+    def from_config(cls, config: AccountProtectionConfig) -> EnumerationDetector | None:
+        """Create a detector from ``AccountProtectionConfig``.
 
-        Reads ``enumeration_window_seconds`` and ``enumeration_threshold``
-        from the config.
+        Returns ``None`` when ``enumeration_detection_enabled`` is False so
+        callers can skip tracking entirely.
         """
+        if not config.enumeration_detection_enabled:
+            return None
         return cls(
             window_seconds=config.enumeration_window_seconds,
             threshold=config.enumeration_threshold,

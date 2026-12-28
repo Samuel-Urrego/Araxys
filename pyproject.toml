@@ -1,6 +1,6 @@
 [project]
 name = "araxys"
-version = "0.14.0"
+version = "0.14.3"
 description = "Plug & play security for FastAPI — CORS, CSRF, IP blocking, rate limiting, honeypots, JWT, API keys, MFA, OAuth2/OIDC, RBAC, brute force, sessions, OTEL, Prometheus, audit, CSP, sanitization, prompt injection, malware scanning, XXE, account enumeration, OIDC Discovery, AWS WAF, Threat Intelligence, GraphQL Security, Headers Audit, Dynamic Secrets Rotation, DB security (Redis+PG pool, TLS, secrets), SQL parser"
 readme = "README.md"
 authors = [

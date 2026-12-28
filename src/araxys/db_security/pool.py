@@ -20,7 +20,7 @@ import asyncio
 import contextlib
 import hashlib
 import time
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     import ssl
@@ -31,9 +31,18 @@ if TYPE_CHECKING:
     )
 
 import structlog
-from redis.asyncio import Redis
-from redis.asyncio.cluster import RedisCluster
-from redis.asyncio.sentinel import Sentinel
+
+try:
+    from redis.asyncio import Redis
+    from redis.asyncio.cluster import RedisCluster
+    from redis.asyncio.sentinel import Sentinel
+except ImportError:  # pragma: no cover - exercised when redis extra is absent
+    Redis = Any  # type: ignore[assignment,misc]
+    RedisCluster = Any  # type: ignore[assignment,misc]
+    Sentinel = Any  # type: ignore[assignment,misc]
+    _HAS_REDIS = False
+else:
+    _HAS_REDIS = True
 
 from araxys.core.exceptions import (
     ConfigurationError,
@@ -43,6 +52,15 @@ from araxys.core.exceptions import (
 )
 
 logger = structlog.get_logger("araxys.db_security.pool")
+
+
+def _require_redis() -> None:
+    """Raise a helpful error when the optional redis dependency is missing."""
+    if not _HAS_REDIS:
+        raise ImportError(
+            "Redis pools require the 'redis' package. "
+            "Install it with: pip install 'araxys[redis]'"
+        )
 
 
 @runtime_checkable
@@ -230,6 +248,7 @@ class RedisPool:
         cert_pin_sha256: str | None = None,
         query_validator: QueryValidator | None = None,
     ) -> None:
+        _require_redis()
         self.url = url
         self.max_size = max_size
         self.idle_timeout_seconds = idle_timeout_seconds
@@ -571,6 +590,7 @@ class RedisClusterPool:
         cert_pin_sha256: str | None = None,
         query_validator: QueryValidator | None = None,
     ) -> None:
+        _require_redis()
         self.startup_nodes = startup_nodes
         self.url = url
         self.read_from_replicas = read_from_replicas
@@ -845,6 +865,7 @@ class RedisSentinelPool:
         cert_pin_sha256: str | None = None,
         query_validator: QueryValidator | None = None,
     ) -> None:
+        _require_redis()
         self.sentinels = sentinels
         self.master_name = master_name
         self.max_size = max_size

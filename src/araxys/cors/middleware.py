@@ -6,11 +6,13 @@ requests are denied.
 
 from __future__ import annotations
 
-import fnmatch
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import JSONResponse, Response
+
+from araxys.core.exceptions import ConfigurationError
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -35,6 +37,12 @@ class CORSMiddleware(BaseHTTPMiddleware):
 
     def __init__(self, app: Any, cors_config: CORSConfig) -> None:
         super().__init__(app)
+        if "*" in cors_config.allow_origins and cors_config.allow_credentials:
+            raise ConfigurationError(
+                "CORS: allow_origins=['*'] cannot be combined with "
+                "allow_credentials=True (browsers reject the invalid "
+                "wildcard + credentials pair). List explicit origins instead."
+            )
         self._config = cors_config
 
     async def dispatch(
@@ -64,6 +72,29 @@ class CORSMiddleware(BaseHTTPMiddleware):
 
         # Preflight request
         if request.method == "OPTIONS":
+            requested_method = request.headers.get(
+                "access-control-request-method"
+            )
+            if requested_method and requested_method.upper() not in {
+                m.upper() for m in self._config.allow_methods
+            }:
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": "CORS method not allowed"},
+                )
+            requested_headers = request.headers.get(
+                "access-control-request-headers", ""
+            )
+            allowed_headers = {
+                h.lower() for h in self._config.allow_headers
+            }
+            if requested_headers and "*" not in allowed_headers:
+                for requested in requested_headers.split(","):
+                    if requested.strip().lower() not in allowed_headers:
+                        return JSONResponse(
+                            status_code=400,
+                            content={"detail": "CORS header not allowed"},
+                        )
             return self._build_preflight_response(matched_origin)
 
         # Normal request
@@ -77,8 +108,10 @@ class CORSMiddleware(BaseHTTPMiddleware):
         Returns the origin value to echo back in the ACAO header,
         or ``None`` if the origin is not allowed.
 
-        Supports exact matches, ``"*"`` wildcard, and glob patterns
-        like ``"*.example.com"`` or ``"https://*.example.com"``.
+        Supports exact matches, ``"*"`` wildcard, and scheme-qualified
+        single-label subdomain wildcards like ``"https://*.example.com"``.
+        Scheme-less globs and multi-label matches are rejected to avoid
+        scheme downgrade / cross-domain over-matching.
         """
         allow_origins = self._config.allow_origins
         if not allow_origins:
@@ -87,10 +120,51 @@ class CORSMiddleware(BaseHTTPMiddleware):
             return "*"
         if origin in allow_origins:
             return origin
-        # Glob/subdomain matching: "*.example.com" matches "app.example.com"
+
+        try:
+            parsed = urlsplit(origin)
+            origin_scheme = parsed.scheme.lower()
+            origin_hostname = parsed.hostname
+            origin_port = parsed.port
+        except (ValueError, UnicodeError, TypeError):
+            # Malformed Origin (bad/extra port, invalid host, percent-encoded
+            # port, etc.) is simply untrusted — never let it raise a 500.
+            return None
+        if (
+            origin_scheme not in ("http", "https")
+            or not origin_hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            return None
+        origin_host = origin_hostname.lower()
+
         for allowed in allow_origins:
-            if fnmatch.fnmatch(origin, allowed):
-                return origin
+            if "*" not in allowed or "://" not in allowed:
+                continue
+            try:
+                pattern = urlsplit(allowed)
+                pattern_scheme = pattern.scheme.lower()
+                pattern_port = pattern.port
+                pattern_hostname = pattern.hostname
+            except (ValueError, UnicodeError, TypeError):
+                continue
+            if pattern_scheme != origin_scheme:
+                continue
+            if pattern_port != origin_port:
+                continue
+            pat_host = (pattern_hostname or "").lower()
+            if not pat_host.startswith("*."):
+                continue
+            suffix = pat_host[1:]  # ".example.com"
+            if origin_host.endswith(suffix):
+                label = origin_host[: -len(suffix)]
+                # Exactly one label: no dots, no empty label
+                if label and "." not in label:
+                    return origin
         return None
 
     def _build_preflight_response(self, matched_origin: str) -> Response:

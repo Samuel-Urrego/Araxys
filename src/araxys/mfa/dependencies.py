@@ -15,6 +15,8 @@ Usage::
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
@@ -82,4 +84,15 @@ def verify_recovery_code(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=msg or "Invalid recovery code",
         )
+    if save_codes is not None:
+        result = save_codes(remaining)
+        if inspect.isawaitable(result):
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                close = getattr(result, "close", None)
+                if close is not None:
+                    close()
+            else:
+                loop.create_task(result)  # type: ignore[arg-type]
     return remaining

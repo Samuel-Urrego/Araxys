@@ -40,6 +40,8 @@ class TOTP:
     DEFAULT_PERIOD = 30  # seconds
     DEFAULT_ALGORITHM: Literal["SHA1", "SHA256", "SHA512"] = "SHA1"
     SECRET_BYTES = 20  # 160 bits of entropy
+    # secret -> last accepted time-step counter (process-local replay guard)
+    _last_used_steps: dict[str, int] = {}
 
     # ── Secret Generation ──────────────────────────────────────────
 
@@ -101,6 +103,7 @@ class TOTP:
         digits: int = DEFAULT_DIGITS,
         period: int = DEFAULT_PERIOD,
         window: int = 1,
+        enforce_replay: bool = True,
     ) -> bool:
         """Verify a TOTP code against *secret*.
 
@@ -125,12 +128,42 @@ class TOTP:
             ``True`` if the code is valid for any time step in the
             window.
         """
-        now = int(time.time())
-        for offset in range(-window, window + 1):
-            expected = TOTP._compute(secret, now + offset * period, digits, period)
+        step = TOTP.matching_step(
+            secret, code, digits=digits, period=period, window=window
+        )
+        if step is None:
+            return False
+        if enforce_replay:
+            last = TOTP._last_used_steps.get(secret)
+            if last is not None and step <= last:
+                return False
+            if len(TOTP._last_used_steps) > 10_000:
+                TOTP._last_used_steps.clear()
+            TOTP._last_used_steps[secret] = step
+        return True
+
+    @staticmethod
+    def matching_step(
+        secret: str,
+        code: str,
+        *,
+        digits: int = DEFAULT_DIGITS,
+        period: int = DEFAULT_PERIOD,
+        window: int = 1,
+        now: int | None = None,
+    ) -> int | None:
+        """Return the matched TOTP time-step counter, or ``None``.
+
+        Callers that need replay protection must persist the last accepted
+        counter and reject any code whose counter is not strictly greater.
+        """
+        timestamp = int(time.time()) if now is None else now
+        for offset in range(window, -window - 1, -1):
+            candidate_ts = timestamp + offset * period
+            expected = TOTP._compute(secret, candidate_ts, digits, period)
             if hmac.compare_digest(expected, code):
-                return True
-        return False
+                return candidate_ts // period
+        return None
 
     # ── Internal ──────────────────────────────────────────────────
 

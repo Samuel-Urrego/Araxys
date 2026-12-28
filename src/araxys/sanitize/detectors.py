@@ -64,25 +64,32 @@ def detect_nosql_injection(value: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 # Shell metacharacters — single chars that break out of commands
+_SHELL_COMMAND_AFTER_SEP: Final[str] = (
+    r"(?:cat|ls|wget|curl|nc|ncat|bash|sh|zsh|cmd|powershell|id|whoami|"
+    r"rm|cp|mv|echo|env|printenv|python[23]?|perl|php|node|grep|find|awk|"
+    r"sed|head|tail|touch|chmod|chown|sudo|kill|ps|true|false)\b"
+)
+
 _SHELL_METACHARS: Final[re.Pattern[str]] = re.compile(
-    r"""(?<!\w)(?:  # not preceded by a word char
-        ;      \s*  # command separator
-        |
-        \|     \s*  # pipe (single)
-        |
+    rf"""(?:
         \|\|        # OR-ify
         |
         &&          # AND-ify
         |
-        (?:`| \$\( | \( \) | \{ \})  # command substitution
+        [;|] \s*    # separator/pipe followed by a shell command or path
+        (?: {_SHELL_COMMAND_AFTER_SEP} | / )
+        |
+        (?:\r?\n)\s*{_SHELL_COMMAND_AFTER_SEP}
+        |
+        (?:`| \$\( )  # command substitution
     )""",
-    re.VERBOSE,
+    re.VERBOSE | re.IGNORECASE,
 )
 
 # Common command names used in injection attacks
 _COMMAND_NAMES: Final[re.Pattern[str]] = re.compile(
     r"""(?:
-        \b(?:cat|ls|wget|curl|nc|ncat|bash|sh|zsh|dash|fish|cmd|powershell)\b
+        \b(?:cat|ls|wget|curl|nc|ncat|bash|zsh|cmd|powershell)\b
         |
         /(?:bin|usr/bin|sbin|usr/sbin)/[a-z]
         |

@@ -53,11 +53,13 @@ class HoneypotTrap:
         config: HoneypotConfig,
         on_audit: typing.Callable | None = None,  # type: ignore
         trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         self._backend = backend
         self._config = config
         self._on_audit = on_audit
         self._trusted_proxies = trusted_proxies or []
+        self._trust_proxy_headers = trust_proxy_headers
 
     def register_routes(self, app: FastAPI) -> None:
         """Register all honeypot trap routes on the FastAPI app."""
@@ -87,7 +89,11 @@ class HoneypotTrap:
         2. Emit an audit event
         3. Return a fake response to avoid alerting the bot
         """
-        ip = get_client_ip(request, trusted_proxies=self._trusted_proxies)
+        ip = get_client_ip(
+            request,
+            trusted_proxies=self._trusted_proxies,
+            trust_proxy_headers=self._trust_proxy_headers,
+        )
 
         # Ban the IP
         await self._backend.ban(ip, self._config.ban_duration_seconds)

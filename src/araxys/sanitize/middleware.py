@@ -17,6 +17,11 @@ from urllib.parse import parse_qs, urlencode
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import JSONResponse, Response
 
+from araxys.core.body import (
+    json_depth_exceeds,
+    read_body_with_limit,
+    set_content_length,
+)
 from araxys.core.exceptions import SanitizationError
 from araxys.core.ip import get_client_ip
 from araxys.core.types import SecurityEvent, SecurityEventType
@@ -52,15 +57,23 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
 
     METHODS_WITH_BODY = {"POST", "PUT", "PATCH", "DELETE"}
 
-    def __init__(self, app: Any, config: SanitizeConfig) -> None:
+    def __init__(
+        self,
+        app: Any,
+        config: SanitizeConfig,
+        trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
+    ) -> None:
         super().__init__(app)
         self._config = config
+        self._trusted_proxies = trusted_proxies or []
+        self._trust_proxy_headers = trust_proxy_headers
 
     @staticmethod
     def _scan_body_leaves(
         data: Any, config: SanitizeConfig
     ) -> str | None:
-        """Recursively walk *data* leaf strings and run *scan_value* on each.
+        """Recursively walk *data* keys and leaf strings with *scan_value*.
 
         Returns the first threat description found, or ``None``.
         """
@@ -68,7 +81,11 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
             return scan_value(data, config)
 
         if isinstance(data, dict):
-            for value in data.values():
+            for key, value in data.items():
+                if isinstance(key, str):
+                    threat = scan_value(key, config)
+                    if threat is not None:
+                        return threat
                 threat = SanitizeMiddleware._scan_body_leaves(value, config)
                 if threat is not None:
                     return threat
@@ -97,7 +114,11 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
     ) -> JSONResponse:
         """Emit a SANITIZE_BLOCKED event, then return a block response."""
         if _event_bus is not None:
-            ip = get_client_ip(request)
+            ip = get_client_ip(
+                request,
+                trusted_proxies=self._trusted_proxies,
+                trust_proxy_headers=self._trust_proxy_headers,
+            )
             await _event_bus.emit(
                 SecurityEvent(
                     event_type=SecurityEventType.SANITIZE_BLOCKED,
@@ -159,11 +180,10 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
         if not (is_json or is_form or is_multipart):
             return await call_next(request)
 
-        # Read body
-        body = await request.body()
-
-        # Fallback body size check
-        if content_length_header is None and len(body) > self._config.max_body_bytes:
+        # Read body with a hard streaming cap (covers chunked bodies and
+        # multipart, not just Content-Length).
+        body = await read_body_with_limit(request, self._config.max_body_bytes)
+        if body is None:
             return JSONResponse(
                 status_code=413,
                 content={"detail": "Request body too large"},
@@ -176,18 +196,28 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
         elif is_form:
             return await self._process_form_body(request, body, call_next)
         else:
-            return await self._process_multipart_body(request, call_next)
+            return await self._process_multipart_body(
+                request, body, call_next
+            )
 
     async def _process_json_body(
         self, request: Request, body: bytes, call_next: RequestResponseEndpoint
     ) -> Response:
         """Sanitize an ``application/json`` body."""
-        try:
-            data = json.loads(body)
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        if json_depth_exceeds(body, self._config.max_json_depth):
             return JSONResponse(
                 status_code=400,
-                content={"detail": "Malformed JSON body"},
+                content={
+                    "detail": "Request blocked — malicious content",
+                    "threat_type": "Excessive nesting depth",
+                },
+            )
+        try:
+            data = json.loads(body)
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+            return JSONResponse(
+                status_code=400,
+                content={"detail": "Malformed or excessively nested JSON body"},
             )
 
         try:
@@ -215,6 +245,7 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
         sanitized_bytes = json.dumps(sanitized).encode()
         request.state._araxys_sanitized_body = sanitized_bytes
         request._body = sanitized_bytes
+        set_content_length(request, len(sanitized_bytes))
         return await call_next(request)
 
     async def _process_form_body(
@@ -272,16 +303,24 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
         sanitized_bytes = urlencode(sanitized, doseq=True).encode("utf-8")
         request.state._araxys_sanitized_body = sanitized_bytes
         request._body = sanitized_bytes
+        set_content_length(request, len(sanitized_bytes))
         return await call_next(request)
 
     async def _process_multipart_body(
-        self, request: Request, call_next: RequestResponseEndpoint
+        self,
+        request: Request,
+        body: bytes,
+        call_next: RequestResponseEndpoint,
     ) -> Response:
         """Sanitize text fields in a ``multipart/form-data`` body.
 
         File uploads are passed through untouched — only text form
-        fields are scanned.
+        fields are scanned.  The sanitized text fields are re-encoded into
+        a rewritten multipart body so downstream handlers actually receive
+        the stripped values.
         """
+        # Body was already cached by read_body_with_limit; form() parses it.
+        request._body = body
         try:
             form = await request.form()
         except Exception:
@@ -299,14 +338,17 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
 
         from starlette.datastructures import UploadFile
 
-        sanitized_form: dict[str, Any] = {}
+        sanitized_items: list[tuple[str, Any]] = []
         for field_name, field_value in form.multi_items():
             if isinstance(field_value, UploadFile):
-                sanitized_form[field_name] = field_value
+                sanitized_items.append((field_name, field_value))
                 continue
             # It's a text form field
             str_value = str(field_value)
             if self._scanning_enabled:
+                threat = scan_value(field_name, self._config)
+                if threat:
+                    return await self._emit_and_block(request, threat)
                 threat = scan_value(str_value, self._config)
                 if threat:
                     return await self._emit_and_block(request, threat)
@@ -317,7 +359,9 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
                     strip_xss_content=self._config.strip_xss,
                     max_depth=1,
                 )
-                sanitized_form[field_name] = s if isinstance(s, str) else str(s)
+                sanitized_items.append(
+                    (field_name, s if isinstance(s, str) else str(s))
+                )
             except SanitizationError as exc:
                 return JSONResponse(
                     status_code=400,
@@ -327,9 +371,61 @@ class SanitizeMiddleware(BaseHTTPMiddleware):
                     },
                 )
 
-        # Store sanitized form data on request state
-        request.state._araxys_sanitized_form = sanitized_form
+        boundary = self._extract_boundary(
+            request.headers.get("content-type", "")
+        )
+        if boundary is None:
+            return await call_next(request)
+        rewritten = await self._encode_multipart(boundary, sanitized_items)
+        request._body = rewritten
+        request.state._araxys_sanitized_form = dict(sanitized_items)
+        set_content_length(request, len(rewritten))
         return await call_next(request)
+
+    @staticmethod
+    def _extract_boundary(content_type: str) -> str | None:
+        for part in content_type.split(";")[1:]:
+            part = part.strip()
+            if part.lower().startswith("boundary="):
+                value = part.split("=", 1)[1].strip()
+                return value.strip('"')
+        return None
+
+    @staticmethod
+    async def _encode_multipart(
+        boundary: str, items: list[tuple[str, Any]]
+    ) -> bytes:
+        from starlette.datastructures import UploadFile
+
+        out: list[bytes] = []
+        for name, value in items:
+            out.append(f"--{boundary}\r\n".encode())
+            safe_name = name.replace('"', "%22")
+            if isinstance(value, UploadFile):
+                filename = (value.filename or "").replace('"', "%22")
+                content_type = value.content_type or "application/octet-stream"
+                out.append(
+                    (
+                        f'Content-Disposition: form-data; name="{safe_name}"; '
+                        f'filename="{filename}"\r\n'
+                        f"Content-Type: {content_type}\r\n\r\n"
+                    ).encode()
+                )
+                data = await value.read()
+                await value.seek(0)
+                out.append(data)
+                out.append(b"\r\n")
+            else:
+                out.append(
+                    (
+                        f'Content-Disposition: form-data; '
+                        f'name="{safe_name}"\r\n\r\n'
+                    ).encode()
+                )
+                out.append(str(value).encode("utf-8"))
+                out.append(b"\r\n")
+        out.append(f"--{boundary}--\r\n".encode())
+        return b"".join(out)
 
     @property
     def _scanning_enabled(self) -> bool:

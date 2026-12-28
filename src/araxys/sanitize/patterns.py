@@ -91,7 +91,22 @@ SQLI_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
     (
         re.compile(
-            r"(--\s|/\*|\*/|#\s)",
+            r"""(?i)\b(?:OR|AND)\b\s*\(?\s*
+            (?:(?:'[^']*'?)|(?:"[^"]*"?)|(?:\d+))\s*=\s*\(?\s*
+            (?:(?:'[^']*'?)|(?:"[^"]*"?)|(?:\d+))""",
+            re.VERBOSE,
+        ),
+        "Boolean tautology detected",
+    ),
+    (
+        re.compile(
+            r"(?i)\b(?:OR|AND)\b\s*\(?\s*['\"]{1,2}\s*=\s*['\"]{1,2}\)?",
+        ),
+        "Quoted tautology detected",
+    ),
+    (
+        re.compile(
+            r"(--\s|/\*|\*/)",
         ),
         "SQL comment injection",
     ),

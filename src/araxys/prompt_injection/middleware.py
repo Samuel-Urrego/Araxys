@@ -15,6 +15,7 @@ from urllib.parse import parse_qs
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import JSONResponse, Response
 
+from araxys.core.body import json_depth_exceeds, read_body_with_limit
 from araxys.prompt_injection.scanner import PromptInjectionScanner
 
 if TYPE_CHECKING:
@@ -80,8 +81,13 @@ class PromptInjectionMiddleware(BaseHTTPMiddleware):
         if raw_ct in self._exclude_content_types:
             return await call_next(request)
 
-        # Read body (caches for downstream)
-        body = await request.body()
+        # Read body with a hard cap (caches for downstream)
+        body = await read_body_with_limit(request, self._config.max_body_bytes)
+        if body is None:
+            return JSONResponse(
+                status_code=413,
+                content={"detail": "Request body too large"},
+            )
         if not body:
             return await call_next(request)
 
@@ -120,9 +126,13 @@ class PromptInjectionMiddleware(BaseHTTPMiddleware):
         self, request: Request, body: bytes, call_next: RequestResponseEndpoint
     ) -> Response:
         """Scan an ``application/json`` body."""
+        if json_depth_exceeds(body, self._config.max_json_depth):
+            return self._block_response(
+                "excessive_nesting", "JSON nesting too deep"
+            )
         try:
             data = json.loads(body)
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
             return await call_next(request)
 
         threat = self._scan_data_leaves(data)

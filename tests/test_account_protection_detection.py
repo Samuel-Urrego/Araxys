@@ -67,6 +67,7 @@ class TestEnumerationDetectorIsolation:
         """Different IPs should have independent counters."""
         config = _make_config(enumeration_threshold=3, enumeration_window_seconds=60)
         detector = EnumerationDetector.from_config(config)
+        assert detector is not None
         for _ in range(3):
             await detector.record_failure("alice", "10.0.0.1")
         # Different IP, only 1 attempt
@@ -77,6 +78,7 @@ class TestEnumerationDetectorIsolation:
         """Different identifiers from the same IP accumulate toward threshold."""
         config = _make_config(enumeration_threshold=3, enumeration_window_seconds=60)
         detector = EnumerationDetector.from_config(config)
+        assert detector is not None
         await detector.record_failure("alice", "10.0.0.1")
         await detector.record_failure("bob", "10.0.0.1")
         result = await detector.record_failure("charlie", "10.0.0.1")
@@ -117,6 +119,7 @@ class TestEnumerationDetectorThreadSafety:
         """Multiple concurrent calls for the same IP must not corrupt state."""
         config = _make_config(enumeration_threshold=30, enumeration_window_seconds=60)
         detector = EnumerationDetector.from_config(config)
+        assert detector is not None
 
         async def record_ten() -> None:
             for _ in range(10):
@@ -175,6 +178,7 @@ class TestEnumerationDetectorFromConfig:
             enumeration_threshold=10,
         )
         detector = EnumerationDetector.from_config(config)
+        assert detector is not None
         assert detector._window_seconds == 120  # noqa: SLF001
         assert detector._threshold == 10  # noqa: SLF001
 

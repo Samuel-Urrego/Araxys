@@ -311,8 +311,16 @@ class InMemoryJWKSStore:
         self._active_kid: str | None = None
 
     async def get_jwks(self) -> dict[str, Any]:
-        """Return the full JWKS dict with all stored keys."""
-        return {"keys": list(self._keys.values())}
+        """Return the full JWKS dict with all stored public keys.
+
+        Internal fields (such as the stored ``_pem``) are never exposed.
+        """
+        return {
+            "keys": [
+                {k: v for k, v in entry.items() if not k.startswith("_")}
+                for entry in self._keys.values()
+            ]
+        }
 
     async def get_signing_key_id(self) -> str | None:
         return self._active_kid

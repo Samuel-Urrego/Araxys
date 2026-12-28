@@ -43,6 +43,7 @@ class TelemetryMiddleware(BaseHTTPMiddleware):
         config: TelemetryConfig,
         tracer: AraxysTracer | None = None,
         trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         super().__init__(app)
         self._config = config
@@ -50,6 +51,7 @@ class TelemetryMiddleware(BaseHTTPMiddleware):
 
         self._tracer = tracer or AraxysTracer(config)
         self._trusted_proxies = trusted_proxies or []
+        self._trust_proxy_headers = trust_proxy_headers
 
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
@@ -57,7 +59,11 @@ class TelemetryMiddleware(BaseHTTPMiddleware):
         if not self._config.enabled:
             return await call_next(request)
 
-        client_ip = get_client_ip(request, trusted_proxies=self._trusted_proxies)
+        client_ip = get_client_ip(
+            request,
+            trusted_proxies=self._trusted_proxies,
+            trust_proxy_headers=self._trust_proxy_headers,
+        )
 
         async with self._tracer.span(
             "http.request",

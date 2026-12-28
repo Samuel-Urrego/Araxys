@@ -7,6 +7,7 @@ OWASP recommendations.
 
 from __future__ import annotations
 
+import fnmatch
 import secrets
 from typing import TYPE_CHECKING, Any
 
@@ -72,6 +73,7 @@ class SecureHeadersMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self._headers = self._build_headers(config)
         self._hide_server = config.hide_server
+        self._no_store_paths = list(config.no_store_paths)
         self._csp_has_nonce_placeholder = (
             "'nonce-{csp_nonce}'" in self._headers.get("Content-Security-Policy", "")
         )
@@ -143,6 +145,14 @@ class SecureHeadersMiddleware(BaseHTTPMiddleware):
                 request.state.csp_nonce = nonce  # Available to templates
                 value = value.replace("'nonce-{csp_nonce}'", f"'nonce-{nonce}'")
             response.headers[header] = value
+
+        # Cache-Control: no-store on token/credential responses
+        if any(
+            fnmatch.fnmatch(request.url.path, pattern)
+            for pattern in self._no_store_paths
+        ):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
 
         # Strip the Server header when configured (case-insensitive)
         if self._hide_server:

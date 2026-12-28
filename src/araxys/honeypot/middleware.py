@@ -41,15 +41,21 @@ class HoneypotMiddleware(BaseHTTPMiddleware):
         app: Any,
         backend: RateLimitBackend,
         trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         super().__init__(app)
         self._backend = backend
         self._trusted_proxies = trusted_proxies or []
+        self._trust_proxy_headers = trust_proxy_headers
 
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
-        ip = get_client_ip(request, trusted_proxies=self._trusted_proxies)
+        ip = get_client_ip(
+            request,
+            trusted_proxies=self._trusted_proxies,
+            trust_proxy_headers=self._trust_proxy_headers,
+        )
 
         if await self._backend.is_banned(ip):
             return JSONResponse(

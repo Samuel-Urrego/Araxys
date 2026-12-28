@@ -68,16 +68,16 @@ class TestSimulateVerificationWork:
         assert elapsed < 0.5  # Should return well under 500ms
 
     def test_work_factor_positive_does_work(self) -> None:
-        """work_factor=10 should take measurably longer than work_factor=0."""
+        """A positive work factor should take measurably longer than zero."""
         start = time.monotonic()
         simulate_verification_work(work_factor=0)
         t0 = time.monotonic() - start
 
         start = time.monotonic()
-        simulate_verification_work(work_factor=10)
-        t10 = time.monotonic() - start
+        simulate_verification_work(work_factor=12)
+        t12 = time.monotonic() - start
 
-        assert t10 > t0  # Higher factor must do more work
+        assert t12 > t0  # Higher factor must do more work
 
     def test_higher_work_factor_is_slower(self) -> None:
         """Higher work factor should take more time (approximate)."""

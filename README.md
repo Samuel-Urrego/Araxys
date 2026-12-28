@@ -12,9 +12,9 @@
 <p align="center">
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI"></a>
-  <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-0.14.0-2563eb?style=flat-square" alt="Version 0.14.0"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-0.14.3-2563eb?style=flat-square" alt="Version 0.14.3"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License"></a>
-  <a href="#testing"><img src="https://img.shields.io/badge/tests-1958%20passing-16a34a?style=flat-square" alt="1958 tests passing"></a>
+  <a href="#testing"><img src="https://img.shields.io/badge/tests-2024%20passing-16a34a?style=flat-square" alt="2024 tests passing"></a>
   <a href="docs/security.md"><img src="https://img.shields.io/badge/audit-AES--256--GCM%20%2B%20hash%20chain-dc2626?style=flat-square" alt="AES-256-GCM encrypted audit log"></a>
   <a href="docs/configuration.md"><img src="https://img.shields.io/badge/Redis-optional-dc382d?style=flat-square&logo=redis&logoColor=white" alt="Redis optional"></a>
 </p>
@@ -37,7 +37,7 @@ Araxys wraps a FastAPI app in an ordered middleware pipeline and exposes its ide
 policy and observability managers as attributes on `shield`. No base classes, no route
 rewrites, no required Redis — and progressively more guards when you switch them on.
 
-> **Verified against v0.14.0 source and locked deps** (Python 3.11.16, FastAPI 0.136.1,
+> **Verified against v0.14.3 source and locked deps** (Python 3.11.16, FastAPI 0.136.1,
 > Starlette 1.0.0, Pydantic 2.13.4). Every code sample on this page was executed against
 > the package; the sample caveats are in [Limitations](#security-notes--limitations).
 
@@ -84,18 +84,17 @@ Full per-module details: [`docs/modules.md`](docs/modules.md).
 ### 1. Install
 
 ```bash
-# Recommended for v0.14.0 (see note below)
-pip install "araxys[redis,webauthn]"
+# Core install — `import araxys` works with no optional extras (fixed in 0.14.1)
+pip install araxys
 
-# Or with uv
-uv add "araxys[redis,webauthn]"
+# Optional extras only when you use those features
+pip install "araxys[redis]"        # shared rate-limit/API-key/JWT/session backends
+pip install "araxys[webauthn]"     # passkeys (cbor2)
 ```
 
-> **Why the extras?** In v0.14.0 the package entry point eagerly imports the WebAuthn module
-> (needs `cbor2`, the `webauthn` extra) and the DB-security module (needs `redis`, the
-> `redis` extra). A bare `pip install araxys` fails on `import araxys` with
-> `ModuleNotFoundError: cbor2`, then `redis`. Until the packaging fix lands, install both
-> extras (or `araxys[all]`). Tracked in [Limitations](#security-notes--limitations).
+> **v0.14.1 packaging fix:** optional modules are imported lazily, so a bare
+> `pip install araxys` no longer fails on `cbor2`/`redis`. Using Redis pools still requires
+> the `redis` extra and WebAuthn requires `cbor2`.
 
 ### 2. Protect the app
 
@@ -161,14 +160,17 @@ pair = await shield.jwt_manager.create_token_pair(
     subject="user-123", scopes=[Scope.READ, Scope.WRITE]
 )
 payload = shield.jwt_manager.decode_token(pair.access_token, expected_type="access")
-new_pair = await shield.jwt_manager.rotate_tokens(pair.refresh_token)  # old refresh token is blacklisted
+new_pair = await shield.jwt_manager.rotate_tokens(pair.refresh_token)  # old refresh token is revoked
 ```
 
-> **v0.14.0 caveat:** the bundled `require_jwt()` dependency raises a `FastAPIError` at route
-> registration on the locked FastAPI 0.136.1. Validate the bearer token with
-> `shield.jwt_manager.decode_token(...)` in your own dependency (snippet in
-> [`docs/security.md`](docs/security.md#4-limitations-and-known-gaps-v0140)) until the
-> signature is fixed.
+`require_jwt(Scope.READ, jwt_manager=shield.jwt_manager)` is directly injectable with FastAPI
+in 0.14.1. Use `await shield.jwt_manager.validate_token(token)` (or the dependency) when you
+need revocation enforced; `decode_token()` remains a synchronous signature/claims helper.
+
+> **v0.14.1 security changes:** access tokens are revoked with their refresh family on
+> logout/rotation/reuse detection; rotation preserves `bind`/`family` and can only narrow
+> scopes; when `token_binding=True` a token without a valid `bind` claim is rejected
+> (fail-closed).
 
 ---
 
@@ -234,7 +236,19 @@ config = AraxysConfig(
   `oidc_discovery`, `graphql_security`, `headers_audit`, `db_security`, `threat_intel`,
   `aws_waf`, `waf_escalation`, `rotation`.
 - Behind a reverse proxy set `trusted_proxies=["<proxy CIDR>"]`; `X-Forwarded-For` is ignored
-  otherwise.
+  otherwise (there is also an explicit `trust_proxy_headers=True` opt-in). When trusted, the
+  header is walked from the **right** (first untrusted hop), so a client-supplied leftmost
+  entry cannot spoof the client IP.
+- **Uvicorn note (important):** Uvicorn's default `ProxyHeadersMiddleware` trusts loopback and
+  rewrites `scope["client"]` from `X-Forwarded-For` before the app runs. For direct exposure
+  (no reverse proxy) run with `proxy_headers=False` (CLI: `--no-proxy-headers`) or
+  `forwarded_allow_ips=""`; otherwise the real peer address is lost before Araxys runs.
+  With forwarding headers untrusted (default), every XFF value—including loopback/private
+  chains—is ignored and identity is strictly `request.client.host`.
+- CORS wildcard origins must include the scheme and match exactly one subdomain label
+  (`https://*.example.com` matches `https://app.example.com`, not `http://...`, multi-label
+  hosts or scheme-less globs). `*` combined with `allow_credentials=True` raises
+  `ConfigurationError`.
 
 Every field, default and env var: [`docs/configuration.md`](docs/configuration.md).
 
@@ -245,39 +259,47 @@ Every field, default and env var: [`docs/configuration.md`](docs/configuration.m
 **Audit cryptography (implemented in `src/araxys/audit/`)**
 
 ```
-AuditEntry → PII masking → SHA-256 hash chain (_prev, _chain)
-           → PBKDF2-HMAC-SHA256 (480,000 iterations, 16-byte salt per entry)
-           → AES-256-GCM (12-byte nonce, 16-byte tag)
-           → base64(salt ‖ nonce ‖ ciphertext ‖ tag), one entry per line
+AuditEntry → PII masking (file + structlog) → HMAC-SHA256 hash chain (_prev, _chain)
+           → HKDF-SHA256 audit key (derived once) → AES-256-GCM (fresh 12-byte nonce)
+           → "v2:" + base64(nonce ‖ ciphertext ‖ tag), one entry per line
+           + <log_file>.head sidecar (persisted signed chain head)
 ```
 
-- The chain links every entry to the previous digest; `verify_integrity()` decrypts,
-  recomputes and compares in constant time, while GCM tags reject modified ciphertext.
-- The chain head is per process (restart or each worker starts a new chain from 64 zeros);
-  it is tamper-evident per run, not a distributed ledger. The last lines can be truncated
-  without breaking earlier links.
+- Legacy per-entry PBKDF2 entries remain decryptable; encryption no longer runs PBKDF2
+  per entry (HKDF key is derived once), removing the CPU-DoS amplifier.
+- The keyed chain links every entry to the previous digest and the chain head is persisted
+  in `<log_file>.head`; `verify_integrity()` detects truncation/deletion, rotation and
+  restart continuity, reports undecryptable/tampered lines as violations instead of raising,
+  and verifies rotated backups in order.
 - Only the **file writer** is encrypted. The `structlog` event and optional HTTP log shipping
   emit the masked record in plaintext; `syslog` shipping is accepted in config but not
-  implemented in v0.14.0.
-- Encryption is intentionally expensive per entry (fresh PBKDF2 salt each time); benchmark
-  before enabling it on high-volume endpoints. There is no key-rotation tool for existing
-  files — back up `secret_key`; losing it makes old audit logs unreadable.
+  implemented. PII fields are masked in both the file and structlog output.
+- There is no key-rotation tool for existing files — back up `secret_key`; losing it makes
+  old audit logs unreadable.
 
-**Verified limitations in v0.14.0** (details and workarounds in
-[`docs/security.md`](docs/security.md#4-limitations-and-known-gaps-v0140)):
+**Registration enumeration (accepted app-level policy):** Araxys has no auth/register
+routes, so it cannot change `201` vs `409`. For enumeration resistance, create the account
+asynchronously and always return the same `202 Accepted` response body (e.g.
+`{"message": "If that account can be created, a verification email has been sent."}`) for
+new, duplicate-username, duplicate-email and invalid-but-policy-passing inputs; see
+[`docs/security.md`](docs/security.md).
 
-- Bare `pip install araxys` cannot be imported (`cbor2`, `redis` missing) → install
-  `araxys[redis,webauthn]`.
-- `require_jwt()` and `password_policy_dependency()` are not injectable with FastAPI 0.136.1
-  (request annotation issues). `csrf_protected()` and the CSRF middleware work.
+**Known limitations in v0.14.3** (details in
+[`docs/security.md`](docs/security.md)):
+
 - In-memory backends are per worker; use Redis for rate limits, bans, API keys, JWT
-  blacklists and sessions at scale.
+  blacklists and sessions at scale. TOTP replay state is process-local (single worker).
 - SQLi/XSS, prompt-injection, malware and XXE detection are heuristics — keep parameterized
   queries, output encoding and upload isolation as primary controls.
 - The `websocket` config is a placeholder stub and is not wired into the shield.
+- `hide_server` strips application-set `Server` headers; the ASGI server (uvicorn) may still
+  append its own — also configure uvicorn with `server_header=False`.
+- Redis rate-limit backend supports fixed windows only; `algorithm="sliding"` raises
+  `ConfigurationError` with Redis instead of silently degrading.
+- Brute-force lockout is keyed by normalized username + client IP by default
+  (`lockout_scope="identifier_ip"`); set `lockout_scope="identifier"` for global lockouts.
 - `araxys[all]` pulls Vault, AWS, OpenTelemetry, Prometheus and document parsers; install
-  only the extras you need (`redis`, `webauthn`, `prometheus`, `opentelemetry`, `audit`,
-  `aws_waf`, `vault`, `aws_secrets`, `xxe`, `graphql`).
+  only the extras you need.
 
 **Production checklist:** random ≥ 32-char secret from a secret manager · Redis/TLS backends
 · explicit CORS origins · HTTPS at the edge with `trusted_proxies` set · `audit.log_file`
@@ -310,8 +332,9 @@ uv sync --frozen --all-extras
 uv run pytest -q
 ```
 
-Last verified run against the locked dependencies: **1,958 passed, 11 warnings in 52.37 s**
-(80 test modules; no failures). Coverage, lint and types:
+Last verified run against the locked dependencies: **2,024 passed** (v0.14.3; includes 66
+security regression tests in `tests/test_security_regressions.py`). Coverage, lint and
+types:
 
 ```bash
 uv run pytest --cov=araxys --cov-report=term-missing
@@ -331,6 +354,7 @@ uv run mypy src
 | [`docs/architecture.svg`](docs/architecture.svg) | Editable architecture diagram (pipeline + audit trail) |
 | [`docs/media/araxys-overview.mp4`](docs/media/araxys-overview.mp4) | 26-second overview video (poster: [`docs/media/araxys-overview.png`](docs/media/araxys-overview.png)) |
 | [`AI.md`](AI.md) | High-density context for AI coding assistants working in this repo |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release notes, including the v0.14.1 security fixes |
 | [`docs/archive/README-v0.14.0-original.md`](docs/archive/README-v0.14.0-original.md) | Previous long-form README, kept verbatim for reference |
 | [Araxys website](https://github.com/Samuel-Urrego/Araxys-Web) | Astro documentation site (`Araxys-Web` repository) |
 

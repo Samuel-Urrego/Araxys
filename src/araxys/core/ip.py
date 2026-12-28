@@ -20,11 +20,56 @@ if TYPE_CHECKING:
     from starlette.requests import Request
 
 
+def _parse_ip_candidate(
+    raw: str,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse an XFF/peer candidate, tolerating ``[ipv6]:port`` / ``ip:port``."""
+    value = raw.strip()
+    if not value:
+        return None
+    try:
+        return ipaddress.ip_address(value)
+    except ValueError:
+        pass
+    # Bracketed IPv6 with optional port: [::1] or [::1]:1234
+    if value.startswith("["):
+        end = value.find("]")
+        if end > 1:
+            inner = value[1:end]
+            rest = value[end + 1 :]
+            if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+                return None
+            try:
+                return ipaddress.ip_address(inner)
+            except ValueError:
+                return None
+        return None
+    # IPv4:port (single colon, numeric port)
+    if value.count(":") == 1:
+        host, port = value.split(":", 1)
+        if port.isdigit():
+            try:
+                return ipaddress.ip_address(host)
+            except ValueError:
+                return None
+    return None
+
+
+def _normalize_addr(
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> str:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        return str(addr.ipv4_mapped)
+    return str(addr)
+
+
 def get_client_ip(
     request: Request,
     trusted_proxies: list[str] | None = None,
+    *,
+    trust_proxy_headers: bool = False,
 ) -> str:
-    """Extract the real client IP, respecting a trusted-proxy whitelist.
+    """Extract the real client IP, respecting explicit proxy-trust config.
 
     Parameters
     ----------
@@ -34,25 +79,62 @@ def get_client_ip(
         IP addresses or CIDR ranges of trusted reverse proxies.
         When set, ``X-Forwarded-For`` is only honoured when the
         **direct** client (``request.client.host``) belongs to one of
-        the trusted ranges.  An empty list or ``None`` means
-        ``X-Forwarded-For`` is **never** trusted.
+        the trusted ranges.  Empty/``None`` plus
+        ``trust_proxy_headers=False`` means forwarding headers are
+        **never** trusted (secure default).
+    trust_proxy_headers:
+        Explicit opt-in to parse forwarding headers even when
+        ``trusted_proxies`` is empty (rightmost valid untrusted hop).
+        Defaults to ``False``.
 
     Returns
     -------
     str
-        The extracted IP (IPv4-mapped-IPv6 addresses are normalized to
-        plain IPv4), or ``"unknown"`` if no IP can be determined.
+        The extracted IP (IPv4-mapped-IPv6 normalized to plain IPv4), or
+        ``"unknown"`` if no trustworthy client identity can be determined.
     """
+    direct_ip = _direct_client_ip(request)
+    if not direct_ip:
+        return "unknown"
+    direct_norm = _normalize_ip(direct_ip)
     forwarded = request.headers.get("x-forwarded-for")
-    if forwarded and trusted_proxies:
-        direct_ip = _direct_client_ip(request)
-        if direct_ip and _is_trusted(direct_ip, trusted_proxies):
-            # The first entry in X-Forwarded-For is the original client.
-            return _normalize_ip(forwarded.split(",")[0].strip())
+    proxies = list(trusted_proxies or [])
+    trust_forwarding = bool(proxies) or trust_proxy_headers
 
-    if request.client:
-        return _normalize_ip(request.client.host)
-    return "unknown"
+    if not trust_forwarding:
+        # Unconditionally ignore client-supplied forwarding headers unless
+        # explicit trusted_proxies/trust_proxy_headers config is present.
+        # Identity is the actual peer address only — loopback/private values
+        # in XFF never create trust, exemptions or separate buckets.
+        return direct_norm
+
+    if not forwarded:
+        return direct_norm
+
+    # If a trusted-proxy list is configured, only honour XFF when the direct
+    # peer is one of those proxies (unless explicitly trust_proxy_headers).
+    if proxies and not trust_proxy_headers:
+        if not _is_trusted(direct_ip, proxies):
+            return direct_norm
+    elif proxies and not _is_trusted(direct_ip, proxies):
+        # trust_proxy_headers=True explicitly opts in to parsing the chain
+        # from any peer; continue below.
+        pass
+
+    # Reverse proxies append the peer they saw to the right of XFF
+    # (nginx `$proxy_add_x_forwarded_for`, Envoy, cloud LBs).  Walk from
+    # the right, skipping trusted proxy hops, and return the first
+    # untrusted valid address.  Leftmost entries are attacker-supplied.
+    for raw in reversed(forwarded.split(",")):
+        addr = _parse_ip_candidate(raw)
+        if addr is None:
+            continue
+        candidate_norm = _normalize_addr(addr)
+        if proxies and _is_trusted(candidate_norm, proxies):
+            continue
+        return candidate_norm
+    # Every hop was a trusted proxy or malformed — fall back to direct peer.
+    return direct_norm
 
 
 def _normalize_ip(ip: str) -> str:

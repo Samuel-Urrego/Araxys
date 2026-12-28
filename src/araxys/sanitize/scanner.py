@@ -86,6 +86,12 @@ def scan_query_params(request: Request, config: SanitizeConfig) -> str | None:
             threat = scan_value(candidate, config)
             if threat is not None:
                 return threat
+            if config.block_sqli:
+                from araxys.sanitize.filters import detect_sqli
+
+                sqli = detect_sqli(candidate)
+                if sqli is not None:
+                    return f"SQL Injection ({sqli})"
     return None
 
 

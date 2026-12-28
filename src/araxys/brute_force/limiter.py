@@ -8,6 +8,7 @@ login requests to detect and block brute force attacks.
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import json
 import time
 from datetime import UTC, datetime
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import JSONResponse, Response
 
+from araxys.core.ip import get_client_ip
 from araxys.core.types import SecurityEvent, SecurityEventType
 
 if TYPE_CHECKING:
@@ -58,6 +60,10 @@ class BruteForceBackend(Protocol):
         """Return the current attempt count for the identifier."""
         ...
 
+    async def decrement_attempt(self, identifier: str) -> None:
+        """Roll back a reserved attempt (non-401/e.g. validation response)."""
+        ...
+
 
 # ── InMemory Implementation ────────────────────────────────────────────────
 
@@ -71,11 +77,36 @@ class InMemoryBruteForceBackend:
     up lazily on ``is_locked`` calls.
     """
 
-    def __init__(self, attempt_ttl_seconds: int = 3600) -> None:
+    def __init__(
+        self, attempt_ttl_seconds: int = 3600, max_entries: int = 10_000
+    ) -> None:
         # identifier -> (count, recorded_at_monotonic)
         self._attempts: dict[str, tuple[int, float]] = {}
         self._lockouts: dict[str, float] = {}
         self._attempt_ttl = attempt_ttl_seconds
+        self._max_entries = max_entries
+
+    def _evict_if_needed(self) -> None:
+        """Bound in-memory maps: drop expired entries, then oldest."""
+        now = time.monotonic()
+        if len(self._attempts) > self._max_entries:
+            expired = [
+                k
+                for k, (_c, ts) in self._attempts.items()
+                if now - ts >= self._attempt_ttl
+            ]
+            for k in expired:
+                self._attempts.pop(k, None)
+            while len(self._attempts) > self._max_entries:
+                self._attempts.pop(next(iter(self._attempts)), None)
+        if len(self._lockouts) > self._max_entries:
+            expired_locks = [
+                k for k, exp in self._lockouts.items() if now >= exp
+            ]
+            for k in expired_locks:
+                self._lockouts.pop(k, None)
+            while len(self._lockouts) > self._max_entries:
+                self._lockouts.pop(next(iter(self._lockouts)), None)
 
     async def record_attempt(self, identifier: str) -> int:
         now = time.monotonic()
@@ -88,7 +119,18 @@ class InMemoryBruteForceBackend:
             count = 0
         count += 1
         self._attempts[identifier] = (count, now)
+        self._evict_if_needed()
         return count
+
+    async def decrement_attempt(self, identifier: str) -> None:
+        entry = self._attempts.get(identifier)
+        if entry is None:
+            return
+        count, ts = entry
+        if count <= 1:
+            self._attempts.pop(identifier, None)
+        else:
+            self._attempts[identifier] = (count - 1, ts)
 
     async def is_locked(self, identifier: str) -> bool:
         expiry = self._lockouts.get(identifier)
@@ -96,6 +138,8 @@ class InMemoryBruteForceBackend:
             return False
         if time.monotonic() >= expiry:
             del self._lockouts[identifier]
+            # Lockout expiry starts a fresh attempt window.
+            self._attempts.pop(identifier, None)
             return False
         return True
 
@@ -153,7 +197,10 @@ class RedisBruteForceBackend:
 
     async def set_lockout(self, identifier: str, duration_seconds: int) -> None:
         key = f"{self._LOCKOUT_KEY_PREFIX}{identifier}"
+        attempt_key = f"{self._ATTEMPT_KEY_PREFIX}{identifier}"
         await self._redis.setex(key, duration_seconds, "1")
+        # Attempt counter expires with the lockout so the next window is fresh
+        await self._redis.expire(attempt_key, duration_seconds)
 
     async def reset(self, identifier: str) -> None:
         attempt_key = f"{self._ATTEMPT_KEY_PREFIX}{identifier}"
@@ -164,6 +211,12 @@ class RedisBruteForceBackend:
         key = f"{self._ATTEMPT_KEY_PREFIX}{identifier}"
         val = await self._redis.get(key)
         return int(val) if val else 0
+
+    async def decrement_attempt(self, identifier: str) -> None:
+        key = f"{self._ATTEMPT_KEY_PREFIX}{identifier}"
+        new_val = await self._redis.decr(key)
+        if new_val <= 0:
+            await self._redis.delete(key)
 
 
 # ── Middleware ──────────────────────────────────────────────────────────────
@@ -195,18 +248,52 @@ class BruteForceMiddleware(BaseHTTPMiddleware):
         app: Any,
         config: BruteForceConfig,
         backend: BruteForceBackend,
+        trusted_proxies: list[str] | None = None,
+        trust_proxy_headers: bool = False,
     ) -> None:
         super().__init__(app)
         self._config = config
         self._backend = backend
+        self._trusted_proxies = trusted_proxies or []
+        self._trust_proxy_headers = trust_proxy_headers
+
+    def _is_protected_path(self, path: str) -> bool:
+        return any(
+            fnmatch.fnmatch(path, pattern)
+            for pattern in self._config.protected_paths
+        )
+
+    @staticmethod
+    def _normalize_identifier(identifier: str) -> str:
+        return identifier.strip().casefold()
+
+    def _lockout_key(self, identifier: str, request: Request) -> str:
+        if self._config.lockout_scope == "identifier":
+            return identifier
+        ip = get_client_ip(
+            request,
+            trusted_proxies=self._trusted_proxies,
+            trust_proxy_headers=self._trust_proxy_headers,
+        )
+        return f"{identifier}|{ip}"
 
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
+        # Restrict brute-force tracking to configured auth endpoints so
+        # arbitrary 401s cannot lock a victim username.
+        if not self._is_protected_path(request.url.path):
+            return await call_next(request)
+
         identifier = await self._extract_identifier(request)
+        if identifier is None:
+            return await call_next(request)
+
+        identifier = self._normalize_identifier(identifier)
+        key = self._lockout_key(identifier, request)
 
         # Check lockout before processing
-        if identifier is not None and await self._backend.is_locked(identifier):
+        if await self._backend.is_locked(key):
             return JSONResponse(
                 status_code=423,
                 content={
@@ -216,28 +303,41 @@ class BruteForceMiddleware(BaseHTTPMiddleware):
             )
 
         # Progressive delay — slow down brute force without hard lock
-        if (
-            identifier is not None
-            and self._config.progressive_delay
-        ):
-            attempts = await self._backend.get_attempts(identifier)
+        if self._config.progressive_delay:
+            attempts = await self._backend.get_attempts(key)
             if attempts > 0:
                 delay = min(2 ** (attempts - 1), 30)  # 1s, 2s, 4s... cap 30s
                 await asyncio.sleep(delay)
 
+        # Atomic reservation BEFORE password verification: concurrent
+        # requests cannot all pass the pre-threshold check.
+        attempts = await self._backend.record_attempt(key)
+        if attempts > self._config.max_attempts:
+            await self._backend.set_lockout(
+                key, self._config.lockout_duration_seconds
+            )
+            await self._emit_event(identifier)
+            return JSONResponse(
+                status_code=423,
+                content={
+                    "detail": "Account locked due to too many attempts",
+                    "retry_after_seconds": self._config.lockout_duration_seconds,
+                },
+            )
+
         response = await call_next(request)
 
-        # Post-response: track attempts and manage lockout
-        if identifier is not None:
-            if response.status_code == 401:
-                attempts = await self._backend.record_attempt(identifier)
-                if attempts >= self._config.max_attempts:
-                    await self._backend.set_lockout(
-                        identifier, self._config.lockout_duration_seconds
-                    )
-                    await self._emit_event(identifier)
-            elif response.status_code < 300:
-                await self._backend.reset(identifier)
+        # Post-response: manage lockout / reset / rollback
+        if response.status_code == 401:
+            if attempts >= self._config.max_attempts:
+                await self._backend.set_lockout(
+                    key, self._config.lockout_duration_seconds
+                )
+                await self._emit_event(identifier)
+        elif response.status_code < 300:
+            await self._backend.reset(key)
+        elif hasattr(self._backend, "decrement_attempt"):
+            await self._backend.decrement_attempt(key)
 
         return response
 
@@ -248,7 +348,17 @@ class BruteForceMiddleware(BaseHTTPMiddleware):
         identifier field is not present or the body cannot be parsed.
         """
         field = self._config.identifier_field
+        # Bound body buffering (skip oversized bodies without reading all).
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > self._config.max_body_bytes:
+                    return None
+            except ValueError:
+                pass
         body_bytes = await request.body()
+        if len(body_bytes) > self._config.max_body_bytes:
+            return None
         # Cache the body back on the request so downstream handlers
         # (or other middleware) can also read the body.  Without this,
         # Starlette's BaseHTTPMiddleware can consume the stream, making

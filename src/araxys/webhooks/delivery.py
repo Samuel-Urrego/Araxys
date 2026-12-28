@@ -34,7 +34,7 @@ logger = logging.getLogger("araxys.webhooks.delivery")
 _RETRY_DELAYS = [1.0, 2.0, 4.0]  # exponential backoff (seconds)
 
 
-def _derive_webhook_key(master_key: bytes) -> bytes:
+def derive_webhook_key(master_key: bytes) -> bytes:
     """Derive a webhook-specific HMAC key from the master secret via HKDF-SHA256."""
     hkdf = HKDF(
         algorithm=hashes.SHA256(),
@@ -43,6 +43,17 @@ def _derive_webhook_key(master_key: bytes) -> bytes:
         info=b"hmac-sha256",
     )
     return hkdf.derive(master_key)
+
+
+def _derive_webhook_key(master_key: bytes) -> bytes:
+    """Backward-compatible alias for :func:`derive_webhook_key`."""
+    return derive_webhook_key(master_key)
+
+
+def _sign_webhook(secret: bytes, timestamp: str, body: bytes) -> str:
+    """Sign ``timestamp + "." + body`` (timestamp authenticated)."""
+    material = timestamp.encode("ascii") + b"." + body
+    return "sha256=" + hmac.new(secret, material, hashlib.sha256).hexdigest()
 
 
 _PRIVATE_NETWORKS = [
@@ -223,20 +234,18 @@ class WebhookDelivery:
         client = await self._get_client()
         payload = self._build_payload(event)
         body = json.dumps(payload, default=str).encode("utf-8")  # raw bytes for signing
-        timestamp = str(int(time.time()))
-
-        signature = "sha256=" + hmac.new(
-            self._secret_key, body, hashlib.sha256
-        ).hexdigest()
-
         last_error: str = ""
-        headers = {
-            "Content-Type": "application/json",
-            "X-Signature-256": signature,
-            "X-Webhook-Timestamp": timestamp,
-        }
 
         for attempt in range(self._config.retry_max + 1):
+            # Refresh timestamp + signature on every attempt so a retry is
+            # not stale and the timestamp itself is covered by the HMAC.
+            timestamp = str(int(time.time()))
+            signature = _sign_webhook(self._secret_key, timestamp, body)
+            headers = {
+                "Content-Type": "application/json",
+                "X-Signature-256": signature,
+                "X-Webhook-Timestamp": timestamp,
+            }
             try:
                 response = await client.post(url, content=body, headers=headers)
                 if response.is_success:
@@ -295,15 +304,18 @@ class WebhookDelivery:
     def verify_signature(
         body: bytes,
         signature_header: str,
-        secret_key: str,
+        secret_key: str | bytes,
         *,
         tolerance_seconds: int = 300,
         timestamp_header: str | None = None,
+        key_is_derived: bool = False,
     ) -> bool:
         """Verify an incoming webhook's HMAC-SHA256 signature.
 
-        Use this to validate webhooks received FROM external services
-        that use the same signing scheme.
+        The signed material is ``timestamp + "." + body`` with the key
+        derived from the master secret via HKDF (same path as delivery).
+        Pass ``key_is_derived=True`` only if you already hold the 32-byte
+        output of ``derive_webhook_key()``.
 
         Parameters
         ----------
@@ -312,36 +324,47 @@ class WebhookDelivery:
         signature_header:
             The ``X-Signature-256`` header value (``sha256=<hex>``).
         secret_key:
-            The shared secret used for signing.
+            The master shared secret used by the sender.
         tolerance_seconds:
             Maximum allowed age of the timestamp to prevent replay
-            attacks.  Set to ``0`` to skip timestamp validation.
+            attacks.  With the default (300) a missing timestamp is
+            rejected (fail closed).  Set to ``0`` only for legacy callers
+            that do not send a timestamp.
         timestamp_header:
-            Optional ``X-Webhook-Timestamp`` header value.
-
-        Returns
-        -------
-        bool
-            ``True`` if the signature is valid and the timestamp is
-            within tolerance.
+            ``X-Webhook-Timestamp`` header value.
+        key_is_derived:
+            True when ``secret_key`` is already the HKDF-derived key.
         """
-        if not signature_header.startswith("sha256="):
-            return False
-
-        expected = signature_header.removeprefix("sha256=")
-        computed = hmac.new(
-            secret_key.encode("utf-8"), body, hashlib.sha256
-        ).hexdigest()
-
-        if not hmac.compare_digest(computed, expected):
+        if not isinstance(signature_header, str) or not signature_header.startswith(
+            "sha256="
+        ):
             return False
 
         if timestamp_header is not None and tolerance_seconds > 0:
             try:
-                age = int(time.time()) - int(timestamp_header)
+                ts_int = int(timestamp_header)
             except (ValueError, TypeError):
                 return False
+            age = int(time.time()) - ts_int
             if age < 0 or age > tolerance_seconds:
                 return False
+        elif timestamp_header is None and tolerance_seconds > 0:
+            return False
 
-        return True
+        secret_bytes = (
+            secret_key.encode("utf-8")
+            if isinstance(secret_key, str)
+            else bytes(secret_key)
+        )
+        raw_key = (
+            secret_bytes
+            if key_is_derived
+            else derive_webhook_key(secret_bytes)
+        )
+        if timestamp_header is not None:
+            material = timestamp_header.encode("ascii") + b"." + body
+        else:
+            material = body
+        expected = hmac.new(raw_key, material, hashlib.sha256).hexdigest()
+        supplied = signature_header.removeprefix("sha256=")
+        return hmac.compare_digest(expected, supplied)

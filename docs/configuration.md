@@ -1,4 +1,4 @@
-# Configuration reference (v0.14.0)
+# Configuration reference (v0.14.3)
 
 `AraxysConfig` is a Pydantic Settings model. Every field can be set in Python, via
 environment variables, or both.
@@ -38,7 +38,8 @@ Unknown nested keys are rejected by Pydantic. In particular the IP access block 
 |---|---|---|---|
 | `secret_key` | `str` (min 32) | **required** | Signs JWTs and derives audit encryption keys |
 | `redis_url` | `str \| None` | `None` | Shared backend for rate limit, bans, JWT blacklist, API keys, sessions; in-memory if unset |
-| `trusted_proxies` | `list[str]` | `[]` | Peers whose `X-Forwarded-For` is honoured; empty = never trust the header |
+| `trusted_proxies` | `list[str]` | `[]` | Peers whose `X-Forwarded-For` is honoured (rightmost untrusted hop); empty = never trust the header. Also disable uvicorn proxy headers (`proxy_headers=False`) for direct exposure |
+| `trust_proxy_headers` | `bool` | `False` | Explicit opt-in to parse `X-Forwarded-For` from any peer even without `trusted_proxies`; default ignores all forwarding headers for rate limits, bans, lockouts, API-key IP ACLs, honeypot and audit IP |
 
 Each remaining field is a config object (or `None` = disabled). Enabled out of the box:
 `rate_limit`, `honeypot`, `secure_headers`, `sanitize`, `audit`, plus CORS (always
@@ -52,7 +53,7 @@ registered). Everything else is opt-in.
 
 | Field | Default | Notes |
 |---|---|---|
-| `allow_origins` | `[]` | Empty = deny every cross-origin request (fail-closed) |
+| `allow_origins` | `[]` | Empty = deny every cross-origin request (fail-closed). Wildcards must include scheme (`https://*.example.com`, one subdomain label); `*` with credentials raises `ConfigurationError` |
 | `allow_methods` | `["GET"]` | |
 | `allow_headers` | `["*"]` | |
 | `allow_credentials` | `False` | |
@@ -70,13 +71,14 @@ registered). Everything else is opt-in.
 | `frame_options` | `"DENY"` |
 | `content_type_nosniff` | `True` |
 | `referrer_policy` | `"strict-origin-when-cross-origin"` |
-| `content_security_policy` | `None` (raw header; omit if unset) |
+| `content_security_policy` | `None` on `SecureHeadersConfig`; `AraxysConfig` shield default sets a safe CSP (`default-src 'self'`, object/base/frame restrictions) |
 | `coop` | `"same-origin"` |
 | `coep` | `None` |
 | `corp` | `"same-origin"` |
-| `hide_server` | `True` |
+| `hide_server` | `True` (strips app `Server` header; configure uvicorn `server_header=False` for the server header too) |
+| `no_store_paths` | `["/auth/*", "/login", "/register", "/token", "/oauth/*", "/keys*"]` → `Cache-Control: no-store` + `Pragma: no-cache` |
 | `csp_directives` | `None` (structured `CSPDirectiveConfig` builder) |
-| `permissions_policy` / `permissions_policy_directives` | `None` |
+| `permissions_policy` / `permissions_policy_directives` | `None` on `SecureHeadersConfig`; shield default `"camera=(), microphone=(), geolocation=()"` |
 
 `CSPDirectiveConfig` exposes `default_src`, `script_src`, `style_src`, `img_src`,
 `connect_src`, `font_src`, `object_src`, `frame_src`, `base_uri`, `form_action`,
@@ -89,7 +91,7 @@ registered). Everything else is opt-in.
 | Field | Default | Notes |
 |---|---|---|
 | `enabled` | `True` | |
-| `algorithm` | `"fixed"` | `"fixed"` or `"sliding"` (weighted previous window) |
+| `algorithm` | `"fixed"` | `"fixed"` or `"sliding"` (weighted previous window; sliding requires a backend implementing `get_sliding_count`; RedisBackend raises `ConfigurationError`) |
 | `window_seconds` | `60` | |
 | `max_requests` | `100` | |
 | `ban_threshold` | `5` | Violations before temporary ban |
@@ -121,10 +123,11 @@ Hitting a trap route registers the IP in the rate-limit backend; later requests 
 | Field | Default | Notes |
 |---|---|---|
 | `enabled` | `True` | |
-| `block_sqli` | `True` | 23 SQLi regex patterns → `400` |
-| `strip_xss` | `True` | 9 XSS patterns + tag/attribute cleaning with `bleach` |
+| `block_sqli` | `True` | sqlparse analyzer + regex tautology patterns → `400` |
+| `strip_xss` | `True` | XSS patterns (entity-decoded URI checks) + tag/attribute cleaning with `bleach`; JSON keys, form and multipart text fields included |
 | `max_depth` | `10` | Recursive scan depth for nested JSON |
-| `max_body_bytes` | `10_485_760` | Larger bodies → `413` |
+| `max_json_depth` | `64` | Raw JSON container depth cap before `json.loads`; deeper bodies → `400` (also enforced by prompt-injection middleware) |
+| `max_body_bytes` | `10_485_760` | Streaming body cap (incl. chunked/multipart); larger bodies → `413` |
 | `exclude_paths` | `[]` | e.g. upload endpoints |
 | `scan_query_params` | `True` | |
 | `scan_headers` | `True` | |
@@ -137,14 +140,14 @@ Hitting a trap route registers the IP in the rate-limit backend; later requests 
 | Field | Default | Notes |
 |---|---|---|
 | `enabled` | `True` | |
-| `encrypt` | `True` | AES-256-GCM per entry (see [security.md](security.md)) |
-| `log_file` | `None` | `None` = structlog output only, no encrypted file |
+| `encrypt` | `True` | AES-256-GCM per entry with a once-derived HKDF key (see [security.md](security.md)) |
+| `log_file` | `None` | `None` = structlog output only, no encrypted file; a `<log_file>.head` chain anchor sidecar is created when writes occur |
 | `log_rotation_bytes` | `0` | 0 = disabled |
 | `log_backup_count` | `5` | |
-| `async_write` | `False` | Needs `aiofiles` (`araxys[audit]`), falls back to sync |
-| `pii_fields` | `[]` | Field names to mask before logging |
-| `chain_integrity` | `True` | SHA-256 hash chain (`_chain`, `_prev`) |
-| `log_shipping` | `None` | `LogShippingConfig(type="http", endpoint=..., headers=..., tls_enabled=True)` — HTTP only in v0.14.0 |
+| `async_write` | `False` | Needs `aiofiles` (`araxys[audit]`); sync writes run in a worker thread |
+| `pii_fields` | `[]` | Field names masked in BOTH file output and structlog |
+| `chain_integrity` | `True` | Keyed HMAC-SHA256 hash chain (`_chain`, `_prev`) + persisted head |
+| `log_shipping` | `None` | `LogShippingConfig(type="http", endpoint=..., headers=..., tls_enabled=True)` — HTTP only |
 
 ### `jwt_auth` helpers (`JWTConfig`)
 
@@ -176,7 +179,11 @@ API key management (`shield.api_key_manager`) and the JWT manager need no config
 
 `enabled=False`, `max_attempts=5`, `lockout_duration_seconds=900`,
 `identifier_field="username"`, `check_hibp=False`, `hibp_fail_closed=False`,
-`attempt_ttl_seconds=3600`, `progressive_delay=False`. Locked identifiers receive `423`.
+`attempt_ttl_seconds=3600`, `progressive_delay=False`,
+`protected_paths=["/login", "/auth/login", "/api/login", "/api/auth/login", "/register",
+"/auth/register", "/token", "/oauth/token"]`, `lockout_scope="identifier_ip"`,
+`max_body_bytes=65536`. Identifiers are normalized (casefold/trim), attempts are reserved
+atomically before verification, and locked requests receive `423`.
 Enabling this block also builds `shield.password_policy` (min 8, max 128, upper, lower,
 digit, special; HIBP if `check_hibp`).
 
@@ -201,7 +208,7 @@ Needs `araxys[opentelemetry]`; otherwise the tracer is a no-op.
 
 ### `metrics` — `MetricsConfig` (default `None`)
 
-`enabled=False`, `path="/metrics"`, `auth_token=None` (bearer token or `?token=`).
+`enabled=False`, `path="/metrics"`, `auth_token=None` (Authorization: Bearer header only, constant-time; `?token=` removed in 0.14.1).
 Needs `araxys[prometheus]`. Nine counters (`rate_limit_exceeded`, `honeypot_triggered`,
 `sanitize_blocked`, `jwt_token_rotated`, `csrf_validation_failed`, `brute_force_lockout`,
 `ip_blocked`, `session_revoked`, `security_events`) and one `middleware_duration` histogram.
