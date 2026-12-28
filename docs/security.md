@@ -1,6 +1,6 @@
 # Security model, audit cryptography & limitations
 
-This document describes what Araxys v0.14.0 actually defends against, how its audit log is
+This document describes what Araxys v0.14.1 actually defends against, how its audit log is
 protected, and where the boundaries are. It is written from the source in `src/araxys/`, not
 from marketing copy.
 
@@ -78,34 +78,34 @@ pipeline is:
 2. **PII masking** — any field name listed in `audit.pii_fields` is masked before anything is
    logged or written.
 3. **Hash chain** — when `chain_integrity` is on (default), each entry is extended with
-   `_prev` (the previous chain digest, or 64 zeros for the first entry in the process) and
-   `_chain = SHA-256(_prev + sorted-JSON entry without _chain/_prev)`. Entries are stored
-   with their chain fields inside the encrypted payload.
-4. **Key derivation** — for every entry a fresh 16-byte random salt is generated and a
-   256-bit key is derived with **PBKDF2-HMAC-SHA256, 480,000 iterations** from the master
-   `secret_key`.
+   `_prev` (the previous chain digest, or 64 zeros for the first entry) and `_chain`
+   (HMAC-SHA256 keyed from the master secret; legacy unkeyed SHA-256 logs still verify).
+   The chain head is persisted atomically in `<log_file>.head` (MAC-protected) after each
+   successful write, and continues across rotation and restart.
+4. **Key derivation** — one 256-bit audit key is derived **once** from the master
+   `secret_key` with HKDF-SHA256 (domain-separated salt/info). Legacy PBKDF2 entries
+   (`salt ‖ nonce ‖ ciphertext`) are still decryptable; PBKDF2 is not run on encrypt.
 5. **Authenticated encryption** — **AES-256-GCM** with a fresh 12-byte random nonce. The
    GCM authentication tag is appended to the ciphertext by `cryptography`'s `AESGCM`.
-6. **Encoding & output** — the line written is `base64(salt ‖ nonce ‖ ciphertext ‖ tag)`.
-   One entry per line. Optional size-based rotation (`log_rotation_bytes`,
+6. **Encoding & output** — v2 lines are `v2:` + `base64(nonce ‖ ciphertext ‖ tag)`, one
+   entry per line. Optional size-based rotation (`log_rotation_bytes`,
    `log_backup_count`) and optional non-blocking writes (`async_write`, needs the `audit`
-   extra / `aiofiles`) are handled by `LogWriter`.
+   extra / `aiofiles`) are handled by `LogWriter`; blocking writes run in a worker thread.
 
 Verification and reading:
 
-- `AuditLogger.verify_integrity()` decrypts each line, walks the chain and recomputes every
-  digest in constant-time comparison (`hmac.compare_digest`). It returns
-  `{valid, entry_count, violations}`; deleting or editing a line breaks the next `_prev`
-  link and/or the GCM tag.
+- `AuditLogger.verify_integrity()` decrypts each available line (rotated backups oldest
+  first, then the active file), walks the chain, recomputes digests in constant-time
+  comparison and compares the final chain with the persisted head. It returns
+  `{valid, entry_count, violations}`; truncation, file deletion, rotation gaps, tampered
+  ciphertext and undecryptable lines report violations (never raise).
 - `AuditLogger.read_entries()` decrypts and returns entries without `_chain`/`_prev`.
 - Decryption requires the same `secret_key`. There is no key rotation or re-encryption tool
   for existing audit files.
 
-Why per-entry PBKDF2 with a fresh salt: two identical events never share key material or
-ciphertext, so an observer cannot correlate equal entries; a stolen audit file does not
-yield one key that unlocks everything. The cost is 480,000 PBKDF2 iterations per entry,
-which is measurable on high event volumes — benchmark before enabling encryption on a busy
-endpoint.
+v0.14.1 removed the per-entry PBKDF2-480k cost that made encrypted logging a CPU DoS
+amplifier (~300 ms/entry). A single HKDF-derived key plus fresh random nonces per entry
+keeps identical events indistinguishable without blocking the event loop.
 
 ### What is *not* encrypted
 
@@ -121,56 +121,28 @@ confidentiality for shipped records, point shipping at a trusted TLS endpoint.
 
 ### Limits of the hash chain
 
-- The chain head lives in process memory. A process restart starts again from the genesis
-  hash (`64 × "0"`), and every worker in a multi-process deployment keeps its own chain.
-  The chain therefore detects edits within one process's run; it is not a distributed
-  ledger. Ship entries to append-only external storage if you need cross-restart evidence.
-- `verify_integrity()` checks chain consistency, not that no suffix was truncated: removing
-  the last N lines leaves a valid shorter chain.
+- The chain head is now persisted in `<log_file>.head`, so truncation/deletion and
+  rotation/restart continuity are detected. Multiple worker processes writing the same log
+  file are still not a distributed ledger — use one writer or external append-only storage.
+- If an attacker deletes both the log file and its `.head` sidecar, the deletion cannot be
+  proven from disk alone; ship the head/entries to external storage for stronger evidence.
 - Default `log_file` is `None`, so without configuration events go to structlog only — no
   encrypted file is produced.
 
 ---
 
-## 4. Limitations and known gaps (v0.14.0)
+## 4. Limitations and known gaps (v0.14.1)
 
 These were observed while verifying the README against the locked dependency set
 (`uv.lock`: FastAPI 0.136.1, Starlette 1.0.0, Pydantic 2.13.4) on 2026-12-27. They are
 recorded so users are not surprised; they are packaging/typing defects, not design goals.
 
-1. **Core-only install does not import.** `pip install araxys` installs the declared core
-   dependencies, but `import araxys` additionally requires `cbor2` (the `webauthn` extra) and
-   `redis` (the `redis` extra), because the package `__init__` eagerly imports the WebAuthn
-   and DB-security modules. Verified failure chain:
-   `ModuleNotFoundError: No module named 'cbor2'` → then `No module named 'redis'`.
-   Workaround until fixed: `pip install "araxys[webauthn,redis]"` (or `araxys[all]`).
-   The minimal example in the README is tested with that install.
-2. **`require_jwt()` fails route registration on FastAPI 0.136.1.** Its inner dependency
-   annotates `request: Request | None = None`; FastAPI treats the union as a request-body /
-   query field and raises `FastAPIError: Invalid args for response field`. Workaround:
-   validate tokens with `shield.jwt_manager.decode_token(token, expected_type="access")`
-   inside your own dependency:
-
-   ```python
-   from fastapi import Depends, Header, HTTPException
-   from araxys import Scope, TokenPayload
-
-   def current_user(authorization: str = Header(default="")) -> TokenPayload:
-       scheme, _, token = authorization.partition(" ")
-       if scheme.lower() != "bearer" or not token:
-           raise HTTPException(401, "Missing bearer token")
-       try:
-           payload = shield.jwt_manager.decode_token(token, expected_type="access")
-       except Exception as exc:  # TokenExpired / TokenInvalid / TokenRevoked
-           raise HTTPException(401, "Invalid or expired token") from exc
-       if Scope.READ not in payload.scopes:
-           raise HTTPException(403, "Missing scope")
-       return payload
-
-   @app.get("/profile")
-   async def profile(user: TokenPayload = Depends(current_user)):
-       return {"user_id": user.sub, "scopes": list(user.scopes)}  # scopes are str values
-   ```
+1. **Core-only install now imports (fixed in v0.14.1).** Optional `redis`/`cbor2` modules
+   are loaded lazily; installing those extras is only required when using Redis pools or
+   WebAuthn.
+2. **`require_jwt()` is injectable again (fixed in v0.14.1).** Use
+   `Depends(require_jwt(Scope.READ, jwt_manager=shield.jwt_manager))`; it validates
+   revocation, binding and scopes through the shared `resolve_jwt_user()` helper.
 3. **`password_policy_dependency()` is not injectable as documented.** It annotates
    `request: Request` while importing `Request` only under `TYPE_CHECKING`; with
    `from __future__ import annotations` FastAPI cannot resolve the annotation and reports
@@ -183,9 +155,9 @@ recorded so users are not surprised; they are packaging/typing defects, not desi
 5. **In-memory backends are per worker.** Without `redis_url` (or `db_security`), rate
    limits, bans, JWT blacklists, API keys and sessions live in process memory and reset on
    restart. Use Redis for any multi-worker deployment.
-6. **`X-Forwarded-For` is ignored unless the direct peer is in `trusted_proxies`.** This is
-   deliberate; configure it when running behind a reverse proxy or every client will appear
-   to come from the proxy's IP.
+6. **`X-Forwarded-For` is ignored unless the direct peer is in `trusted_proxies`.** When
+   trusted, the rightmost untrusted hop is used (client-supplied leftmost entries cannot
+   spoof identity). Configure it when running behind a reverse proxy.
 7. **`ip_access=` is not a valid keyword.** The config field is `ip_control`; Pydantic
    rejects unknown nested keys with a `ValidationError` (the old README showed `ip_access`,
    which never worked).

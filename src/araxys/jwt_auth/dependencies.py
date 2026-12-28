@@ -29,7 +29,8 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, HTTPException, Request, Security, status
 from fastapi.security import OAuth2PasswordBearer
 
-from araxys.core.exceptions import TokenExpired, TokenInvalid
+from araxys.core.exceptions import TokenExpired, TokenInvalid, TokenRevoked
+from araxys.core.ip import get_client_ip
 from araxys.jwt_auth.tokens import compute_bind_hash
 
 if TYPE_CHECKING:
@@ -40,10 +41,79 @@ if TYPE_CHECKING:
 
 _oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token", auto_error=False)
 
+_GENERIC_INVALID = "Invalid or expired token"
+
+
+async def resolve_jwt_user(
+    jwt_manager: JWTManager,
+    token: str,
+    request: Request,
+    *,
+    scopes: list[Scope] | None = None,
+    trusted_proxies: list[str] | None = None,
+) -> TokenPayload:
+    """Shared JWT validation for dependencies and admin/DLQ guards.
+
+    Enforces signature, type, expiry, revocation (JTI + family blacklist),
+    token binding (fail-closed when enabled), and required scopes.
+    Never leaks internal verification reasons or binding details.
+    """
+    try:
+        payload = await jwt_manager.validate_token(token, expected_type="access")
+    except TokenExpired:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=_GENERIC_INVALID,
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
+    except TokenRevoked:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=_GENERIC_INVALID,
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
+    except TokenInvalid:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=_GENERIC_INVALID,
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
+
+    # Fail-closed token binding: when binding is enabled, a token without
+    # a bind claim is not acceptable.
+    if jwt_manager._config.token_binding:
+        if not payload.bind:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=_GENERIC_INVALID,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        client_ip = get_client_ip(request, trusted_proxies=trusted_proxies)
+        user_agent = request.headers.get("user-agent", "")
+        expected_bind = compute_bind_hash(client_ip, user_agent)
+        if not hmac.compare_digest(payload.bind, expected_bind):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=_GENERIC_INVALID,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    if scopes:
+        token_scopes = set(payload.scopes)
+        required = {s.value for s in scopes}
+        missing = required - token_scopes
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Insufficient scopes. Missing: {', '.join(missing)}",
+            )
+    return payload
+
 
 def require_jwt(
     *scopes: Scope,
     jwt_manager: JWTManager | None = None,
+    trusted_proxies: list[str] | None = None,
 ) -> Callable[..., TokenPayload]:
     """Create a FastAPI dependency that validates JWT access tokens.
 
@@ -56,8 +126,8 @@ def require_jwt(
     """
 
     async def _dependency(
+        request: Request,
         token: str | None = Security(_oauth2_scheme),
-        request: Request | None = None,
     ) -> TokenPayload:
         if jwt_manager is None:
             raise HTTPException(
@@ -70,51 +140,13 @@ def require_jwt(
                 detail="Missing bearer token",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        try:
-            payload = jwt_manager.decode_token(token, expected_type="access")
-        except TokenExpired:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Access token has expired",
-                headers={"WWW-Authenticate": "Bearer"},
-            ) from None
-        except TokenInvalid as exc:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=f"Invalid token: {exc.reason}",
-                headers={"WWW-Authenticate": "Bearer"},
-            ) from exc
-
-        # Check token binding (if enabled in JWT config)
-        if jwt_manager._config.token_binding and "bind" in payload.model_dump():
-            if request is None:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Token binding requires request context",
-                )
-            client_ip = request.client.host if request.client else "unknown"
-            user_agent = request.headers.get("user-agent", "")
-            expected_bind = compute_bind_hash(client_ip, user_agent)
-            token_bind = payload.model_dump().get("bind", "")
-            if not hmac.compare_digest(token_bind, expected_bind):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Token is bound to a different client",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-
-        # Check scopes
-        if scopes:
-            token_scopes = set(payload.scopes)
-            required = {s.value for s in scopes}
-            missing = required - token_scopes
-            if missing:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Insufficient scopes. Missing: {', '.join(missing)}",
-                )
-
-        return payload
+        return await resolve_jwt_user(
+            jwt_manager,
+            token,
+            request,
+            scopes=list(scopes) if scopes else None,
+            trusted_proxies=trusted_proxies,
+        )
 
     return _dependency  # type: ignore
 

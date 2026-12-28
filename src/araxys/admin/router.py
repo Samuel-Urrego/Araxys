@@ -57,40 +57,29 @@ def _require_admin(
             )
             return
 
-        # Try JWT first
+        # Try JWT first — shared validator enforces revocation + binding
         if token is not None and jwt_manager is not None:
-            from araxys.core.exceptions import TokenExpired, TokenInvalid
+            from araxys.jwt_auth.dependencies import resolve_jwt_user
 
-            try:
-                payload = jwt_manager.decode_token(token, expected_type="access")
-            except TokenExpired:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Access token has expired",
-                    headers={"WWW-Authenticate": "Bearer"},
-                ) from None
-            except TokenInvalid as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail=f"Invalid token: {exc.reason}",
-                    headers={"WWW-Authenticate": "Bearer"},
-                ) from exc
-
-            token_scopes = set(payload.scopes)
-            if Scope.ADMIN.value in token_scopes:
-                return
-
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Insufficient scopes. Missing: admin",
+            await resolve_jwt_user(
+                jwt_manager,
+                token,
+                request,
+                scopes=[Scope.ADMIN],
             )
+            return
 
-        # Try API key
+        # Try API key (pass client IP so allowed_ips is enforced)
         if raw_key is not None and api_key_manager is not None:
             from araxys.core.exceptions import InvalidAPIKey
+            from araxys.core.ip import get_client_ip
 
             try:
-                await api_key_manager.verify_key(raw_key, [Scope.ADMIN])
+                await api_key_manager.verify_key(
+                    raw_key,
+                    [Scope.ADMIN],
+                    client_ip=get_client_ip(request),
+                )
             except InvalidAPIKey as exc:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
@@ -274,6 +263,16 @@ def create_admin_router(
         # Revoke old
         await manager.revoke_key(prefix)
 
+        # Preserve expiry: compute remaining days so rotation never drops TTL
+        remaining_ttl_days: int | None = None
+        if old.expires_at is not None:
+            from datetime import UTC, datetime
+
+            remaining = (
+                old.expires_at - datetime.now(UTC)
+            ).total_seconds() / 86400
+            remaining_ttl_days = max(1, int(remaining))
+
         # Create new with same params
         new = await manager.create_key(
             owner=old.owner,
@@ -281,6 +280,7 @@ def create_admin_router(
             label=old.label,
             key_type=old.key_type,
             allowed_ips=old.allowed_ips,
+            ttl_days=remaining_ttl_days,
         )
         return {
             "status": "rotated",

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
 
+from araxys.core.body import read_body_with_limit
 from araxys.core.types import SecurityEvent, SecurityEventType
 from araxys.xxe.scanner import XXEScanner
 
@@ -86,8 +87,13 @@ class XXEMiddleware(BaseHTTPMiddleware):
         if raw_ct in self._exclude_content_types:
             return await call_next(request)
 
-        # Phase 3 — read body and scan
-        body = await request.body()
+        # Phase 3 — read bounded body and scan
+        body = await read_body_with_limit(request, self._config.max_body_bytes)
+        if body is None:
+            return JSONResponse(
+                status_code=413,
+                content={"detail": "Request body too large"},
+            )
         if not body:
             return await call_next(request)
 

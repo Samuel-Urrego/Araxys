@@ -9,3 +9,13 @@ wheels/
 # Virtual environments
 .venv
 nul
+
+# Local tooling / private agent state / coverage artifacts
+.engram/
+.atl/
+.coverage
+.coverage.*
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/

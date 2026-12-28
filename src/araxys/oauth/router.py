@@ -13,11 +13,16 @@ Usage::
 
 from __future__ import annotations
 
+import hmac
+import logging
 import time
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
+
+logger = logging.getLogger("araxys.oauth")
 
 if TYPE_CHECKING:
     from araxys.oauth.flow import OAuth2Flow
@@ -27,14 +32,27 @@ if TYPE_CHECKING:
 
 
 class _StateStore:
-    """Thread-safe in-memory store for OAuth2 state ↔ PKCE verifier + redirect_uri."""
+    """Bounded in-memory store for OAuth2 state ↔ PKCE verifier + redirect_uri."""
 
-    def __init__(self, ttl_seconds: int = 600) -> None:
-        self._store: dict[str, tuple[str, str, float]] = {}
+    def __init__(self, ttl_seconds: int = 600, max_entries: int = 10_000) -> None:
+        self._store: OrderedDict[str, tuple[str, str, float]] = OrderedDict()
         self._ttl = ttl_seconds
+        self._max_entries = max_entries
+
+    def _cleanup(self) -> None:
+        now = time.time()
+        # Fixed TTL + insertion order means expired entries are at the head;
+        # this is O(1) amortized instead of scanning the whole dict.
+        while self._store:
+            state, (_v, _r, expires) = next(iter(self._store.items()))
+            if expires > now:
+                break
+            self._store.popitem(last=False)
 
     def put(self, state: str, verifier: str, redirect_uri: str = "") -> None:
         self._cleanup()
+        while len(self._store) >= self._max_entries:
+            self._store.popitem(last=False)
         self._store[state] = (verifier, redirect_uri, time.time() + self._ttl)
 
     def pop(self, state: str) -> tuple[str | None, str]:
@@ -47,11 +65,21 @@ class _StateStore:
             return None, ""
         return verifier, redirect_uri
 
-    def _cleanup(self) -> None:
-        now = time.time()
-        expired = [s for s, (_, _, e) in self._store.items() if now > e]
-        for s in expired:
-            self._store.pop(s, None)
+
+_STATE_COOKIE_MAX_AGE = 600
+
+
+def _state_cookie_name(provider: str) -> str:
+    return f"oauth_state_{provider}"
+
+
+def _clear_state_cookie(response: Response, provider: str) -> None:
+    response.delete_cookie(
+        _state_cookie_name(provider),
+        path="/",
+        httponly=True,
+        samesite="lax",
+    )
 
 
 # ── Router Factory ────────────────────────────────────────────────
@@ -97,12 +125,25 @@ def create_oauth_router(
         url, state, verifier = flow.authorization_url(redirect_uri)
         state_store.put(state, verifier, redirect_uri)
 
-        return RedirectResponse(url=url, status_code=302)
+        redirect = RedirectResponse(url=url, status_code=302)
+        # Bind the state to this browser: callback must present the same
+        # short-lived HttpOnly cookie (prevents login CSRF).
+        redirect.set_cookie(
+            key=_state_cookie_name(provider),
+            value=state,
+            max_age=_STATE_COOKIE_MAX_AGE,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=request.url.scheme == "https",
+        )
+        return redirect
 
     @router.get("/callback/{provider}")
     async def callback(
         provider: str,
         request: Request,
+        response: Response,
         code: str = Query(...),
         state: str = Query(...),
     ) -> Any:
@@ -114,7 +155,20 @@ def create_oauth_router(
                 detail=f"Unknown provider: {provider}",
             )
 
+        cookie_name = _state_cookie_name(provider)
+        cookie_state = request.cookies.get(cookie_name)
+        if (
+            not cookie_state
+            or not hmac.compare_digest(cookie_state, state)
+        ):
+            _clear_state_cookie(response, provider)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired OAuth state",
+            )
+
         verifier, stored_redirect = state_store.pop(state)
+        _clear_state_cookie(response, provider)
         if verifier is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -128,19 +182,21 @@ def create_oauth_router(
 
         try:
             tokens = await flow.exchange_code(code, redirect_uri, verifier)
-        except Exception as exc:
+        except Exception:
+            logger.exception("OAuth token exchange failed for %s", provider)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Token exchange failed: {exc}",
-            ) from exc
+                detail="OAuth authentication failed",
+            ) from None
 
         try:
             user = await flow.userinfo(tokens.access_token)
-        except Exception as exc:
+        except Exception:
+            logger.exception("OAuth userinfo fetch failed for %s", provider)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"UserInfo fetch failed: {exc}",
-            ) from exc
+                detail="OAuth authentication failed",
+            ) from None
 
         if on_login:
             return await on_login(provider, tokens, user)

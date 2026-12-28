@@ -45,3 +45,8 @@ class XXEConfig(BaseModel):
         default_factory=list,
         description="Content types excluded from XXE middleware scanning",
     )
+    max_body_bytes: int = Field(
+        default=10_485_760,
+        ge=1,
+        description="Maximum XML request body bytes buffered by middleware",
+    )

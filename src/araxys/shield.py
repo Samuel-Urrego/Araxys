@@ -335,7 +335,14 @@ class AraxysShield:
             )
             import asyncio
 
-            asyncio.create_task(self._session_manager.start_cleanup())
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                # Shield constructed at import time (no loop yet). Cleanup is
+                # started best-effort on first use / caller can await start.
+                pass
+            else:
+                loop.create_task(self._session_manager.start_cleanup())
 
         # CSRF handler (stored on shield for dependency access)
         self.csrf_handler: CSRFHandler | None = None
@@ -506,10 +513,36 @@ class AraxysShield:
             return RedisAPIKeyStorage(config.redis_url)
         return InMemoryAPIKeyStorage()
 
-    async def _emit_audit(self, entry: AuditEntry) -> None:
-        """Internal audit event callback shared across all modules."""
-        if self.audit_logger:
-            await self.audit_logger.log(entry)
+    async def _emit_audit(self, entry: AuditEntry | object) -> None:
+        """Internal audit event callback shared across all modules.
+
+        Accepts either an ``AuditEntry`` or a ``SecurityEvent`` (e.g. from
+        AccountProtectionMiddleware) and normalizes the latter so callbacks
+        never crash on attribute differences.
+        """
+        from araxys.core.types import (
+            AuditEntry as _AuditEntry,
+        )
+        from araxys.core.types import (
+            AuditEventType,
+            SecurityEvent,
+        )
+
+        if isinstance(entry, SecurityEvent):
+            try:
+                event_type = AuditEventType(entry.event_type.value)
+            except ValueError:
+                event_type = AuditEventType.LOGIN_FAILED
+            converted = _AuditEntry(
+                event_type=event_type,
+                ip_address=entry.source_ip,
+                detail=entry.message,
+                metadata=dict(entry.metadata),
+            )
+        else:
+            converted = entry  # type: ignore[assignment]
+        if self.audit_logger and isinstance(converted, _AuditEntry):
+            await self.audit_logger.log(converted)
 
     def _register_secure_headers(self, app: FastAPI, config: AraxysConfig) -> None:
         if not config.secure_headers.enabled:
@@ -561,7 +594,11 @@ class AraxysShield:
     def _register_sanitize(self, app: FastAPI, config: AraxysConfig) -> None:
         if not config.sanitize.enabled:
             return
-        app.add_middleware(SanitizeMiddleware, config=config.sanitize)
+        app.add_middleware(
+            SanitizeMiddleware,
+            config=config.sanitize,
+            trusted_proxies=config.trusted_proxies,
+        )
 
     def _register_prompt_injection(self, app: FastAPI, config: AraxysConfig) -> None:
         """Register Prompt Injection middleware (between Sanitize and IP Access).
@@ -752,7 +789,8 @@ class AraxysShield:
         app.add_middleware(
             AccountProtectionMiddleware,
             config=config.account_protection,
-            on_audit=self._emit_audit,  # type: ignore[arg-type]
+            on_audit=self._emit_audit,
+            trusted_proxies=config.trusted_proxies,
         )
 
     def _register_ip_access(self, app: FastAPI, config: AraxysConfig) -> None:
@@ -773,7 +811,10 @@ class AraxysShield:
             return
         backend = self._create_bf_backend(config)
         app.add_middleware(
-            BruteForceMiddleware, config=config.brute_force, backend=backend
+            BruteForceMiddleware,
+            config=config.brute_force,
+            backend=backend,
+            trusted_proxies=config.trusted_proxies,
         )
 
     # ── New v0.3 backend factory methods ──────────────────────────────────

@@ -17,7 +17,7 @@ from typing import Any
 
 import jwt
 import structlog
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from araxys.core.exceptions import TokenExpired, TokenInvalid, TokenRevoked
 from araxys.core.types import AuditEntry, AuditEventType, Scope
@@ -61,7 +61,8 @@ class TokenPayload(BaseModel):
     token_type: str  # "access" or "refresh"
     iss: str | None = None
     aud: str | None = None
-    family: str | None = None  # refresh token family for chain tracking
+    family: str | None = None  # token family for chain/revocation tracking
+    bind: str | None = None  # client binding fingerprint
 
 
 class JWTManager:
@@ -161,6 +162,9 @@ class JWTManager:
         ttl: timedelta,
         scopes: list[Scope] | None = None,
         extra_claims: dict[str, Any] | None = None,
+        *,
+        family_id: str | None = None,
+        bind_hash: str | None = None,
     ) -> tuple[str, str]:
         """Create a signed JWT token. Returns (encoded_token, jti)."""
         now = datetime.now(UTC)
@@ -176,6 +180,10 @@ class JWTManager:
             "jti": jti,
         }
 
+        if family_id:
+            payload["family"] = family_id
+        if bind_hash:
+            payload["bind"] = bind_hash
         if self._config.issuer:
             payload["iss"] = self._config.issuer
         if self._config.audience:
@@ -184,7 +192,10 @@ class JWTManager:
             # Forbid overriding built-in claims — an attacker who controls
             # extra_claims could otherwise extend the token lifetime or
             # change the token type.
-            protected = {"sub", "token_type", "scopes", "exp", "iat", "nbf", "jti"}
+            protected = {
+                "sub", "token_type", "scopes", "exp", "iat", "nbf", "jti",
+                "family", "bind",
+            }
             if self._config.issuer:
                 protected.add("iss")
             if self._config.audience:
@@ -208,6 +219,9 @@ class JWTManager:
         extra_claims: dict[str, Any] | None = None,
         bind_ip: str | None = None,
         bind_user_agent: str | None = None,
+        *,
+        family: str | None = None,
+        preserved_bind: str | None = None,
     ) -> TokenPair:
         """Generate an access + refresh token pair.
 
@@ -228,22 +242,36 @@ class JWTManager:
         access_ttl = timedelta(minutes=self._config.access_token_ttl_minutes)
         refresh_ttl = timedelta(days=self._config.refresh_token_ttl_days)
 
-        # Compute token binding hash if enabled
-        if self._config.token_binding and bind_ip:
-            bind_hash = compute_bind_hash(
-                bind_ip, bind_user_agent or ""
-            )
-            if extra_claims is None:
-                extra_claims = {}
-            extra_claims = {**extra_claims, "bind": bind_hash}
+        # Compute/retain the token binding claim when binding is enabled.
+        bind_hash = preserved_bind
+        if (
+            bind_hash is None
+            and self._config.token_binding
+            and bind_ip
+        ):
+            bind_hash = compute_bind_hash(bind_ip, bind_user_agent or "")
+
+        # Every pair belongs to a family so revocation reaches all descendants
+        # (access and refresh tokens alike).  Rotation preserves the family.
+        family_id = family or uuid.uuid4().hex
 
         access_token, _ = self._create_token(
-            subject, "access", access_ttl, scopes, extra_claims
+            subject,
+            "access",
+            access_ttl,
+            scopes,
+            extra_claims,
+            family_id=family_id,
+            bind_hash=bind_hash,
         )
-        # Refresh tokens get a family_id for chain tracking
-        family_id = uuid.uuid4().hex
         refresh_token, _ = self._create_token(
-            subject, "refresh", refresh_ttl, extra_claims={"family": family_id}
+            subject,
+            "refresh",
+            refresh_ttl,
+            scopes,
+            None,
+            family_id=family_id,
+            bind_hash=bind_hash,
         )
 
         logger.info("jwt.token_pair_created", subject=subject, scopes=scopes)
@@ -300,7 +328,38 @@ class JWTManager:
                 f"Expected {expected_type} token, got {payload.get('token_type')}"
             )
 
-        return TokenPayload(**payload)
+        try:
+            return TokenPayload(**payload)
+        except ValidationError as exc:
+            raise TokenInvalid("Token is missing required claims") from exc
+
+    async def is_token_revoked(self, payload: TokenPayload) -> bool:
+        """Return True if *payload* is revoked by JTI or family blacklist."""
+        if await self._storage.is_blacklisted(payload.jti):
+            return True
+        return bool(
+            payload.family
+            and hasattr(self._storage, "is_family_blacklisted")
+            and await self._storage.is_family_blacklisted(
+                payload.sub, payload.family
+            )
+        )
+
+    async def validate_token(
+        self,
+        token: str,
+        expected_type: str = "access",
+    ) -> TokenPayload:
+        """Decode a token AND enforce server-side revocation (blacklist/family).
+
+        ``decode_token`` is synchronous and only verifies signature/claims;
+        request handlers and dependencies must use this async variant so
+        revoked access tokens (logout, rotation, reuse detection) are rejected.
+        """
+        payload = self.decode_token(token, expected_type=expected_type)
+        if await self.is_token_revoked(payload):
+            raise TokenRevoked()
+        return payload
 
     async def rotate_tokens(
         self,
@@ -333,6 +392,18 @@ class JWTManager:
             )
             raise TokenRevoked()
 
+        # Validate requested scopes BEFORE consuming the refresh token so a
+        # rejected escalation attempt cannot burn the caller's token.
+        token_scopes = [Scope(s) for s in payload.scopes]
+        if scopes is not None:
+            requested = list(dict.fromkeys(scopes))
+            allowed = set(token_scopes)
+            if not set(requested) <= allowed:
+                raise TokenInvalid(
+                    "Cannot escalate scopes during token rotation"
+                )
+            token_scopes = requested
+
         # Check if this refresh token has already been used (replay attack)
         remaining_ttl = max(int((payload.exp - datetime.now(UTC)).total_seconds()), 1)
         blacklisted = await self._storage.try_blacklist_jti(payload.jti, remaining_ttl)
@@ -357,10 +428,15 @@ class JWTManager:
                 )
             raise TokenRevoked()
 
-        # Issue a new pair
+        # Rotated pairs stay in the same family and keep the original binding
+        # claim.  Callers may narrow scopes but can never escalate them.
+
+        # Issue a new pair (preserving family + bind)
         new_pair = await self.create_token_pair(
             subject=payload.sub,
-            scopes=scopes or [Scope(s) for s in payload.scopes],
+            scopes=token_scopes,
+            family=payload.family,
+            preserved_bind=payload.bind,
         )
 
         logger.info("jwt.tokens_rotated", subject=payload.sub)
@@ -377,12 +453,25 @@ class JWTManager:
         return new_pair
 
     async def revoke_refresh_token(self, refresh_token: str) -> None:
-        """Explicitly revoke a refresh token (e.g. on logout)."""
-        payload = self.decode_token(refresh_token, expected_type="refresh")
-        remaining_ttl = int((payload.exp - datetime.now(UTC)).total_seconds())
-        await self._storage.blacklist_jti(payload.jti, max(remaining_ttl, 1))
+        """Explicitly revoke a refresh token and its whole family (logout).
 
-        logger.info("jwt.refresh_token_revoked", subject=payload.sub, jti=payload.jti)
+        Revoking the family also invalidates already-rotated descendants and
+        access tokens carrying the same family identifier.
+        """
+        payload = self.decode_token(refresh_token, expected_type="refresh")
+        remaining_ttl = max(
+            int((payload.exp - datetime.now(UTC)).total_seconds()), 1
+        )
+        await self._storage.blacklist_jti(payload.jti, remaining_ttl)
+        if payload.family and hasattr(self._storage, "blacklist_family"):
+            await self._storage.blacklist_family(payload.sub, payload.family)
+
+        logger.info(
+            "jwt.refresh_token_revoked",
+            subject=payload.sub,
+            jti=payload.jti,
+            family=payload.family,
+        )
 
     async def introspect_token(self, token: str) -> dict[str, Any]:
         """Introspect a token following RFC 7662.

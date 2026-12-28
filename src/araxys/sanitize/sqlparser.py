@@ -86,7 +86,7 @@ class SqlInjectionAnalyzer:
             flat: list[Any] = list(stmt.flatten())
             self._detect_union_select(flat, findings)
             self._detect_time_based(flat, findings)
-            self._detect_comments(flat, findings)
+            self._detect_comments(flat, findings, text)
             self._detect_tautologies(flat, findings)
 
         return findings
@@ -101,6 +101,17 @@ class SqlInjectionAnalyzer:
     ) -> None:
         """Multiple SQL statements separated by ``;``."""
         if len(parsed) > 1:
+            import re
+
+            sql_start = re.compile(
+                r"(?is)\b(?:SELECT|DROP|DELETE|INSERT|UPDATE|ALTER|EXEC|"
+                r"CREATE|WAITFOR|UNION|TRUNCATE|SLEEP|BENCHMARK)\b"
+            )
+            segments = text.split(";")
+            # Only flag when a later statement actually looks like SQL
+            # (plain prose / HTML entities such as ``&lt;`` contain ';').
+            if not any(sql_start.search(seg) for seg in segments[1:]):
+                return
             pos = text.find(";")
             findings.append(
                 SqlInjectionFinding(
@@ -255,10 +266,23 @@ class SqlInjectionAnalyzer:
     def _detect_comments(
         tokens: list[Any],
         findings: list[SqlInjectionFinding],
+        text: str = "",
     ) -> None:
-        """SQL comment syntax: ``--``, ``/* */``, ``#``."""
+        """SQL comment syntax: ``--``, ``/* */``, ``#``.
+
+        A leading Markdown heading (``# Heading``) is tokenised as a ``#``
+        comment by sqlparse but is ordinary text, not SQL injection.
+        """
         for token in tokens:
             if token.ttype in CommentToken:
+                if token.value.lstrip().startswith("#"):
+                    stripped = text.lstrip()
+                    looks_like_markdown = stripped.startswith("#") and not any(
+                        marker in text
+                        for marker in ("'", '"', ";", "=", " OR ", " AND ")
+                    )
+                    if looks_like_markdown:
+                        continue
                 findings.append(
                     SqlInjectionFinding(
                         type="comment_injection",

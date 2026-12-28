@@ -70,11 +70,15 @@ class LogWriter:
     # Internal helpers
     # ------------------------------------------------------------------
 
+    def _write_sync_blocking(self, line: str) -> None:
+        self._rotate_if_needed()
+        with self._log_file.open("a", encoding="utf-8") as f:
+            f.write(line)
+
     async def _write_sync(self, line: str) -> None:
         async with self._lock:
-            self._rotate_if_needed()
-            with self._log_file.open("a", encoding="utf-8") as f:
-                f.write(line)
+            # Keep blocking disk I/O off the event loop.
+            await asyncio.to_thread(self._write_sync_blocking, line)
 
     async def _write_async(self, line: str) -> None:
         async with self._lock:

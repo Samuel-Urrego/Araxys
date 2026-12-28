@@ -43,16 +43,33 @@ def get_client_ip(
         The extracted IP (IPv4-mapped-IPv6 addresses are normalized to
         plain IPv4), or ``"unknown"`` if no IP can be determined.
     """
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded and trusted_proxies:
-        direct_ip = _direct_client_ip(request)
-        if direct_ip and _is_trusted(direct_ip, trusted_proxies):
-            # The first entry in X-Forwarded-For is the original client.
-            return _normalize_ip(forwarded.split(",")[0].strip())
+    direct_ip = _direct_client_ip(request)
+    if not direct_ip:
+        return "unknown"
+    direct_norm = _normalize_ip(direct_ip)
 
-    if request.client:
-        return _normalize_ip(request.client.host)
-    return "unknown"
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded and trusted_proxies and _is_trusted(direct_ip, trusted_proxies):
+        # Reverse proxies append the peer they saw to the right of XFF
+        # (nginx `$proxy_add_x_forwarded_for`, Envoy, cloud LBs).  Walk from
+        # the right, skipping trusted proxy hops, and return the first
+        # untrusted valid address.  Leftmost entries are attacker-supplied.
+        for raw in reversed(forwarded.split(",")):
+            candidate = raw.strip()
+            if not candidate:
+                continue
+            try:
+                candidate_ip = ipaddress.ip_address(candidate)
+            except ValueError:
+                continue
+            candidate_norm = _normalize_ip(str(candidate_ip))
+            if _is_trusted(candidate_norm, trusted_proxies):
+                continue
+            return candidate_norm
+        # Every hop was a trusted proxy (or unparseable) — use direct peer.
+        return direct_norm
+
+    return direct_norm
 
 
 def _normalize_ip(ip: str) -> str:

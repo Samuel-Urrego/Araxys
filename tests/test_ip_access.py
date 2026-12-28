@@ -381,13 +381,13 @@ class TestIPAccessMiddlewareXForwardedFor:
     """Tests for X-Forwarded-For header fallback."""
 
     async def test_x_forwarded_for_fallback(self) -> None:
-        """Should extract first IP from X-Forwarded-For when client.host is None."""
+        """Should extract the rightmost untrusted IP from X-Forwarded-For."""
         app = _make_app(config=_make_config(mode="allow", allowlist=["10.0.0.0/8"]))
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.get(
                 "/hello",
-                headers={"X-Forwarded-For": "10.0.0.5, 192.168.1.1"},
+                headers={"X-Forwarded-For": "192.168.1.1, 10.0.0.5"},
             )
             assert response.status_code == 200
 
@@ -398,19 +398,20 @@ class TestIPAccessMiddlewareXForwardedFor:
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.get(
                 "/hello",
-                headers={"X-Forwarded-For": "10.0.0.5, 192.168.1.1"},
+                headers={"X-Forwarded-For": "192.168.1.1, 10.0.0.5"},
             )
             assert response.status_code == 403
 
     async def test_x_forwarded_for_first_ip_used(self) -> None:
-        """First IP in chain should be used, not last."""
+        """Rightmost untrusted IP (appended by the proxy) is used."""
         app = _make_app(config=_make_config(mode="block", blocklist=["10.0.0.0/8"]))
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            # first IP is blocked, even though second is not
+            # rightmost untrusted IP is blocked even though attacker-supplied
+            # leftmost entry is not
             response = await client.get(
                 "/hello",
-                headers={"X-Forwarded-For": "10.0.0.99, 192.168.1.1"},
+                headers={"X-Forwarded-For": "192.168.1.1, 10.0.0.99"},
             )
             assert response.status_code == 403
 

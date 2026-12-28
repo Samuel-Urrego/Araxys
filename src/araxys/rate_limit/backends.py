@@ -60,7 +60,7 @@ class InMemoryBackend:
     per-process and not shared across workers.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_entries: int = 10_000) -> None:
         # key -> (count, window_start)
         self._counters: dict[str, tuple[int, float]] = {}
         # key -> previous window's final count (for sliding window)
@@ -70,6 +70,40 @@ class InMemoryBackend:
         self._bans: dict[str, float] = {}
         # ip -> (violation_count, last_violation_timestamp)
         self._violations: dict[str, tuple[int, float]] = {}
+        self._max_entries = max_entries
+
+    def _evict_if_needed(self) -> None:
+        """Bound all in-memory maps to prevent key-flood memory exhaustion."""
+        now = time.monotonic()
+        if len(self._counters) > self._max_entries:
+            expired = [
+                k
+                for k, (_c, start) in self._counters.items()
+                if now - start >= self._window_sizes.get(k, 60)
+            ]
+            for k in expired:
+                self._counters.pop(k, None)
+                self._prev_counts.pop(k, None)
+                self._window_sizes.pop(k, None)
+            while len(self._counters) > self._max_entries:
+                oldest = next(iter(self._counters))
+                self._counters.pop(oldest, None)
+                self._prev_counts.pop(oldest, None)
+                self._window_sizes.pop(oldest, None)
+        if len(self._prev_counts) > self._max_entries:
+            while len(self._prev_counts) > self._max_entries:
+                self._prev_counts.pop(next(iter(self._prev_counts)), None)
+        if len(self._bans) > self._max_entries:
+            expired_bans = [
+                k for k, exp in self._bans.items() if now >= exp
+            ]
+            for k in expired_bans:
+                self._bans.pop(k, None)
+            while len(self._bans) > self._max_entries:
+                self._bans.pop(next(iter(self._bans)), None)
+        if len(self._violations) > self._max_entries:
+            while len(self._violations) > self._max_entries:
+                self._violations.pop(next(iter(self._violations)), None)
 
     async def increment(self, key: str, window_seconds: int) -> int:
         now = time.monotonic()
@@ -81,12 +115,15 @@ class InMemoryBackend:
                 # Window expired — save previous count and reset
                 self._prev_counts[key] = count
                 self._counters[key] = (1, now)
+                self._evict_if_needed()
                 return 1
             new_count = count + 1
             self._counters[key] = (new_count, window_start)
+            self._evict_if_needed()
             return new_count
         else:
             self._counters[key] = (1, now)
+            self._evict_if_needed()
             return 1
 
     async def get_count(self, key: str) -> int:
@@ -121,6 +158,7 @@ class InMemoryBackend:
 
     async def ban(self, ip: str, duration_seconds: int) -> None:
         self._bans[ip] = time.monotonic() + duration_seconds
+        self._evict_if_needed()
 
     async def is_banned(self, ip: str) -> bool:
         if ip not in self._bans:
@@ -153,6 +191,7 @@ class InMemoryBackend:
         else:
             count = 0
         self._violations[ip] = (count + 1, now)
+        self._evict_if_needed()
         return count + 1
 
     def _cleanup_violations(self, ttl_seconds: int) -> None:

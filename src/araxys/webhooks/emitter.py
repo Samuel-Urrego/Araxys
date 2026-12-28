@@ -44,6 +44,17 @@ class SecurityEventBus:
         This prevents backpressure from blocking the middleware call chain
         (IP Access, Brute Force) when the webhook consumer stalls.
         """
+        # Lazily attach the consumer when the bus was constructed/started
+        # outside a running event loop (e.g. module-level app import).
+        if self._running and (
+            self._consumer_task is None or self._consumer_task.done()
+        ):
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                self._consumer_task = loop.create_task(self._consume())
         try:
             self._queue.put_nowait(event)
         except asyncio.QueueFull:
@@ -54,11 +65,23 @@ class SecurityEventBus:
             )
 
     def start(self) -> None:
-        """Begin consuming the event queue in a background task."""
-        if self._running:
+        """Begin consuming the event queue in a background task.
+
+        Safe to call at import time / outside a running event loop: the
+        consumer task is attached lazily on the first ``emit()`` inside a
+        loop instead of raising ``RuntimeError: no running event loop``.
+        """
+        if self._running and (
+            self._consumer_task is None or not self._consumer_task.done()
+        ):
             return
         self._running = True
-        self._consumer_task = asyncio.create_task(self._consume())
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._consumer_task = None
+            return
+        self._consumer_task = loop.create_task(self._consume())
 
     async def stop(self, *, immediate: bool = False) -> None:
         """Graceful shutdown.

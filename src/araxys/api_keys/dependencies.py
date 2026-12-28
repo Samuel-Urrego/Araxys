@@ -18,10 +18,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from fastapi import HTTPException, Security, status
+from fastapi import HTTPException, Request, Security, status
 from fastapi.security import APIKeyHeader
 
 from araxys.core.exceptions import InvalidAPIKey
+from araxys.core.ip import get_client_ip
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -36,6 +37,7 @@ _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 def require_api_key(
     *scopes: Scope,
     manager: APIKeyManager | None = None,
+    trusted_proxies: list[str] | None = None,
 ) -> Callable[..., APIKeyRecord]:
     """Create a FastAPI dependency that validates API keys.
 
@@ -48,6 +50,7 @@ def require_api_key(
     """
 
     async def _dependency(
+        request: Request,
         raw_key: str | None = Security(_api_key_header),
     ) -> APIKeyRecord:
         if manager is None:
@@ -60,8 +63,13 @@ def require_api_key(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Missing API key — provide it in the X-API-Key header",
             )
+        client_ip = get_client_ip(request, trusted_proxies=trusted_proxies)
         try:
-            return await manager.verify_key(raw_key, list(scopes) if scopes else None)
+            return await manager.verify_key(
+                raw_key,
+                list(scopes) if scopes else None,
+                client_ip=client_ip,
+            )
         except InvalidAPIKey as exc:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

@@ -218,7 +218,26 @@ class SecureHeadersConfig(BaseModel):
     )
     hide_server: bool = Field(
         default=True,
-        description="Strip Server header from responses",
+        description=(
+            "Strip any Server header set by the application. Note: the ASGI "
+            "server itself (e.g. uvicorn) may append its own Server header; "
+            "configure uvicorn with server_header=False as well."
+        ),
+    )
+    no_store_paths: list[str] = Field(
+        default_factory=lambda: [
+            "/auth/*",
+            "/login",
+            "/register",
+            "/token",
+            "/oauth/*",
+            "/keys*",
+        ],
+        description=(
+            "Glob patterns for paths whose responses get "
+            "Cache-Control: no-store and Pragma: no-cache (token and "
+            "credential responses). Set to [] to disable."
+        ),
     )
     csp_directives: CSPDirectiveConfig | None = Field(
         default=None,
@@ -496,6 +515,37 @@ class BruteForceConfig(BaseModel):
             "before the hard lockout.  Slows down brute force without "
             "locking legitimate users."
         ),
+    )
+    protected_paths: list[str] = Field(
+        default_factory=lambda: [
+            "/login",
+            "/auth/login",
+            "/api/login",
+            "/api/auth/login",
+            "/register",
+            "/auth/register",
+            "/token",
+            "/oauth/token",
+        ],
+        description=(
+            "Glob patterns of authentication endpoints where failed "
+            "attempts are tracked. Requests to other paths are ignored so "
+            "arbitrary 401s cannot lock accounts."
+        ),
+    )
+    lockout_scope: Literal["identifier_ip", "identifier"] = Field(
+        default="identifier_ip",
+        description=(
+            "Lockout key scope. 'identifier_ip' (default) keys lockouts by "
+            "normalized username + client IP, preventing an attacker from "
+            "locking a victim account from their own IP while still "
+            "throttling per-source guessing. 'identifier' locks globally."
+        ),
+    )
+    max_body_bytes: int = Field(
+        default=65536,
+        ge=128,
+        description="Maximum body bytes read while extracting the identifier",
     )
 
 
@@ -991,6 +1041,11 @@ class PromptInjectionConfig(BaseModel):
         default_factory=list,
         description="Content types excluded from scanning",
     )
+    max_body_bytes: int = Field(
+        default=10_485_760,
+        ge=1,
+        description="Maximum request body bytes buffered by the middleware",
+    )
     file_scanning: FileScanConfig = Field(
         default_factory=FileScanConfig,
         description="Configuration for file-based scanning (PDF, Office, images)",
@@ -1033,6 +1088,11 @@ class MalwareConfig(BaseModel):
         default=10 * 1024 * 1024,
         ge=1,
         description="Maximum file size in bytes to scan (10 MB default)",
+    )
+    max_body_bytes: int = Field(
+        default=25 * 1024 * 1024,
+        ge=1,
+        description="Maximum multipart request body bytes buffered by middleware",
     )
 
     # ── Per-detector toggles ──────────────────────────────────────────────
@@ -1366,6 +1426,26 @@ class AraxysConfig(BaseSettings):
         "env_nested_delimiter": "__",
     }
 
+    secure_headers: SecureHeadersConfig = Field(
+        default_factory=lambda: SecureHeadersConfig(
+            content_security_policy=(
+                "default-src 'self'; "
+                "script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data: https://fastapi.tiangolo.com; "
+                "connect-src 'self'; "
+                "object-src 'none'; "
+                "base-uri 'self'; "
+                "form-action 'self'; "
+                "frame-ancestors 'none'"
+            ),
+            permissions_policy=(
+                "camera=(), microphone=(), geolocation=()"
+            ),
+        ),
+        description="Security headers configuration (safe CSP defaults on shield)",
+    )
+
     secret_key: str = Field(
         ...,
         min_length=32,
@@ -1388,7 +1468,6 @@ class AraxysConfig(BaseSettings):
     rate_limit: RateLimitConfig = Field(default_factory=RateLimitConfig)
     honeypot: HoneypotConfig = Field(default_factory=HoneypotConfig)
     jwt: JWTConfig = Field(default_factory=JWTConfig)
-    secure_headers: SecureHeadersConfig = Field(default_factory=SecureHeadersConfig)
     sanitize: SanitizeConfig = Field(default_factory=SanitizeConfig)
     audit: AuditConfig = Field(default_factory=AuditConfig)
     # v0.3 modules — optional, enabled via sub-config

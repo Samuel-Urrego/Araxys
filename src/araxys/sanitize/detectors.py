@@ -65,8 +65,8 @@ def detect_nosql_injection(value: str) -> str | None:
 
 # Shell metacharacters — single chars that break out of commands
 _SHELL_METACHARS: Final[re.Pattern[str]] = re.compile(
-    r"""(?<!\w)(?:  # not preceded by a word char
-        ;      \s*  # command separator
+    r"""(?:
+        ;      \s*  # command separator (also after word chars: foo;id)
         |
         \|     \s*  # pipe (single)
         |
@@ -74,7 +74,9 @@ _SHELL_METACHARS: Final[re.Pattern[str]] = re.compile(
         |
         &&          # AND-ify
         |
-        (?:`| \$\( | \( \) | \{ \})  # command substitution
+        (?:\r?\n)\s*(?:id|ls|cat|sh|bash|cmd|whoami|rm|curl|wget)\b
+        |
+        (?:`| \$\( )  # command substitution
     )""",
     re.VERBOSE,
 )
@@ -82,7 +84,7 @@ _SHELL_METACHARS: Final[re.Pattern[str]] = re.compile(
 # Common command names used in injection attacks
 _COMMAND_NAMES: Final[re.Pattern[str]] = re.compile(
     r"""(?:
-        \b(?:cat|ls|wget|curl|nc|ncat|bash|sh|zsh|dash|fish|cmd|powershell)\b
+        \b(?:cat|ls|wget|curl|nc|ncat|bash|zsh|cmd|powershell)\b
         |
         /(?:bin|usr/bin|sbin|usr/sbin)/[a-z]
         |

@@ -11,12 +11,13 @@ rate limiting — all configurable via :class:`~araxys.core.config.RateLimitConf
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import time
 from typing import TYPE_CHECKING
 
 import structlog
 
-from araxys.core.exceptions import RateLimitExceeded
+from araxys.core.exceptions import ConfigurationError, RateLimitExceeded
 from araxys.rate_limit.path_matcher import find_best_match
 
 if TYPE_CHECKING:
@@ -38,6 +39,15 @@ class RateLimiter:
     """
 
     def __init__(self, backend: RateLimitBackend, config: RateLimitConfig) -> None:
+        if config.algorithm == "sliding" and not hasattr(
+            backend, "get_sliding_count"
+        ):
+            raise ConfigurationError(
+                "RateLimitConfig(algorithm='sliding') requires a backend "
+                "that implements get_sliding_count(); RedisBackend does not "
+                "support sliding windows — use algorithm='fixed' or a custom "
+                "sliding-capable backend."
+            )
         self._backend = backend
         self._config = config
 
@@ -52,8 +62,13 @@ class RateLimiter:
         return f"user:{user_id}:{endpoint}"
 
     def _make_api_key_key(self, api_key: str, endpoint: str) -> str:
-        """Build a key for the API-key+endpoint combination."""
-        return f"apikey:{api_key}:{endpoint}"
+        """Build a key for the API-key+endpoint combination.
+
+        The raw API key is hashed before entering the key so it is never
+        exposed in memory stats, Redis keys/MONITOR, or admin endpoints.
+        """
+        digest = hashlib.sha256(api_key.encode()).hexdigest()[:16]
+        return f"apikey:{digest}:{endpoint}"
 
     # ── Path config resolution ────────────────────────────────────────────
 

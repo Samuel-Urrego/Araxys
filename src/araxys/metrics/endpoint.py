@@ -6,6 +6,7 @@ format, and a helper to mount it on a FastAPI app.
 
 from __future__ import annotations
 
+import hmac
 from typing import TYPE_CHECKING, Any
 
 from starlette.responses import PlainTextResponse
@@ -34,8 +35,7 @@ def _build_handler(registry: MetricsRegistry, config: MetricsConfig) -> Any:
 
     Returns a 404 handler if metrics are disabled or unavailable.
     When an ``auth_token`` is configured, the handler requires a
-    matching query parameter (``?token=...``) or ``Authorization``
-    header.
+    matching ``Authorization: Bearer`` header (constant-time compare).
     """
     if not registry._enabled:
         return _not_found_handler
@@ -50,12 +50,13 @@ def _build_handler(registry: MetricsRegistry, config: MetricsConfig) -> Any:
     async def _metrics_handler(request: Request) -> Response:
         """Return Prometheus metrics (auth-protected when configured)."""
         if auth_token:
-            token = request.query_params.get("token")
-            if not token:
-                auth = request.headers.get("authorization", "")
-                if auth.startswith("Bearer "):
-                    token = auth.removeprefix("Bearer ")
-            if not token or token != auth_token:
+            # Only accept the Authorization header (never ?token=, which
+            # leaks into access logs/history) and compare in constant time.
+            token = ""
+            auth = request.headers.get("authorization", "")
+            if auth.startswith("Bearer "):
+                token = auth.removeprefix("Bearer ")
+            if not token or not hmac.compare_digest(token, auth_token):
                 return PlainTextResponse(
                     status_code=401,
                     content="Unauthorized\n",

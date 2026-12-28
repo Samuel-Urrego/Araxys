@@ -7,6 +7,10 @@ either block or clean them depending on configuration.
 
 from __future__ import annotations
 
+import html
+import re
+from typing import Any
+
 import bleach  # type: ignore
 import structlog
 
@@ -29,7 +33,7 @@ def detect_sqli(value: str) -> str | None:
 
     Returns the description of the matched pattern, or None if clean.
     """
-    # Try sqlparse-based analyzer first (more accurate, fewer false positives).
+    # Try sqlparse-based analyzer first for accurate token-level findings.
     try:
         from araxys.sanitize.sqlparser import SqlInjectionAnalyzer
 
@@ -37,26 +41,54 @@ def detect_sqli(value: str) -> str | None:
         findings = analyzer.analyze(value)
         if findings:
             return findings[0].description
-        # Analyzer ran cleanly → verdict is authoritative.
-        return None
     except ImportError:
-        pass  # sqlparse not installed — fall through to regex
+        pass  # sqlparse not installed — use regex only
+    else:
+        # sqlparse ran clean. Supplement it with the tautology/boolean
+        # patterns it historically missed, without re-introducing the
+        # plain-text keyword false positives it was designed to avoid.
+        for pattern, description in SQLI_PATTERNS:
+            if description in (
+                "Boolean tautology detected",
+                "Quoted tautology detected",
+            ) and pattern.search(value):
+                return description
+        return None
 
-    # Fallback: legacy regex patterns
+    # Fallback when sqlparse is unavailable: legacy regex patterns
     for pattern, description in SQLI_PATTERNS:
         if pattern.search(value):
             return description
     return None
 
 
+_ENTITY_XSS_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"javascript\s*:", re.IGNORECASE), "JavaScript URI"),
+    (re.compile(r"vbscript\s*:", re.IGNORECASE), "VBScript URI"),
+    (
+        re.compile(r"data\s*:\s*(?:text/html|image/svg\+xml)", re.IGNORECASE),
+        "Data URI with active content",
+    ),
+    (re.compile(r"\bon[a-z]+\s*=", re.IGNORECASE), "Event handler attribute"),
+]
+
+
 def detect_xss(value: str) -> str | None:
     """Check a string for XSS attack patterns.
 
     Returns the description of the matched pattern, or None if clean.
+    HTML entities are decoded before checking URI schemes / handlers so
+    ``&#106;avascript:`` is caught while harmless escaped prose like
+    ``&lt;script&gt;`` is still treated as text.
     """
     for pattern, description in XSS_PATTERNS:
         if pattern.search(value):
             return description
+    decoded = html.unescape(value)
+    if decoded != value:
+        for pattern, description in _ENTITY_XSS_PATTERNS:
+            if pattern.search(decoded):
+                return description
     return None
 
 
@@ -66,6 +98,9 @@ def strip_xss(value: str) -> str:
     Strips ALL tags and attributes — returns plain text.
     """
     return bleach.clean(value, tags=[], attributes={}, strip=True)  # type: ignore
+
+
+_MARKUP_HINT = re.compile(r"<|&#?\w+;")
 
 
 def sanitize_value(
@@ -115,6 +150,9 @@ def sanitize_value(
                 threat=xss_match,
                 preview=value[:100],
             )
+        # Always sanitize markup-looking strings, not only regex hits —
+        # otherwise payloads that bypass the detector pass through raw.
+        if xss_match or _MARKUP_HINT.search(value):
             value = strip_xss(value)
 
     return value
@@ -160,16 +198,23 @@ def sanitize_payload(
         )
 
     if isinstance(data, dict):
-        return {
-            key: sanitize_payload(
+        sanitized_dict: dict[Any, Any] = {}
+        for key, value in data.items():
+            clean_key = key
+            if isinstance(key, str):
+                clean_key = sanitize_value(
+                    key,
+                    block_sqli=block_sqli,
+                    strip_xss_content=strip_xss_content,
+                )
+            sanitized_dict[clean_key] = sanitize_payload(
                 value,
                 block_sqli=block_sqli,
                 strip_xss_content=strip_xss_content,
                 max_depth=max_depth,
                 _current_depth=_current_depth + 1,
             )
-            for key, value in data.items()
-        }
+        return sanitized_dict
 
     if isinstance(data, list):
         return [

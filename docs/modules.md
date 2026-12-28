@@ -1,4 +1,4 @@
-# Module reference (v0.14.0)
+# Module reference (v0.14.1)
 
 Detailed behaviour of every module shipped in `src/araxys/`, with the defaults that matter.
 For every configuration field see [configuration.md](configuration.md); for the threat model,
@@ -37,7 +37,8 @@ and `session_manager`. `await shield.shutdown()` stops background tasks.
 ### CORS policy
 
 - Always registered, even with default config.
-- Per-origin allowlist with exact match and `*`; empty `allow_origins` denies all cross-origin
+- Per-origin allowlist with exact match and `*`; scheme-qualified single-label globs
+  (`https://*.example.com`); empty `allow_origins` denies all cross-origin
   traffic (fail-closed); `Origin: null` is rejected by default.
 - Handles `OPTIONS` preflight, `Access-Control-Allow-*`, `Expose-Headers`, `Max-Age`.
 
@@ -52,7 +53,8 @@ config = AraxysConfig(
 
 - Modes: `allow` (default-deny), `block` (default-allow), `hybrid`; CIDR support for IPv4 and
   IPv6.
-- `X-Forwarded-For` is honoured only when the direct peer is in `trusted_proxies`.
+- `X-Forwarded-For` is honoured only when the direct peer is in `trusted_proxies`; it is
+  walked from the right (first untrusted hop).
 - Backends: in-memory or Redis (`ip_control.redis_url`, or the shared pool from
   `db_security`). Blocked requests get `403`.
 
@@ -187,7 +189,11 @@ async def submit_form():
 - Scope embedding (`read`, `write`, `admin`), configurable `issuer`, `audience`, clock-skew
   `leeway_seconds`.
 - JWKS endpoint generation from the public key (`jwks_enabled`, `create_jwks_router`).
-- Optional token binding: access tokens bound to client IP + User-Agent (`token_binding`).
+- Optional token binding: access + refresh tokens bound to client IP + User-Agent
+  (`token_binding`, fail-closed when the claim is missing).
+- Rotation preserves family and binding; scope changes can only narrow; logout/rotation/
+  reuse revokes the whole family including access tokens. `validate_token()` and
+  `require_jwt()`/admin/DLQ enforce revocation.
 - Storage: in-memory or Redis (`redis_url` / `db_security` pool).
 
 ```python
@@ -205,18 +211,19 @@ async def demo():
     return payload, new_pair
 ```
 
-> **v0.14.0 caveat — `require_jwt()`:** the bundled dependency fails FastAPI route
-> registration on the locked FastAPI 0.136.1 (`request: Request | None = None` annotation).
-> Use a small dependency around `shield.jwt_manager.decode_token()` instead; see
-> [security.md §4](security.md#4-limitations-and-known-gaps-v0140).
+> **Fixed in v0.14.1:** `require_jwt()` is directly injectable and enforces revocation,
+> token binding and scopes. `decode_token()` remains a synchronous signature/claims helper;
+> use `validate_token()` or the dependency when revocation matters.
 
 ### API keys
 
 - Generated with `secrets.token_urlsafe` (256-bit entropy), stored as SHA-256 hashes; the raw
   key is returned only once (`APIKeyResponse.raw_key`).
-- Lookup by an 8-character prefix; scopes `read`, `write`, `admin`; optional TTL, label,
-  `allowed_ips`, and `key_type` (`secret` / `public`).
-- `require_api_key(*scopes, manager=shield.api_key_manager)` dependency reads `X-API-Key`.
+- Lookup by an 8-character prefix (collisions stored side-by-side and verified by full hash);
+  scopes `read`, `write`, `admin`; optional TTL, label, `allowed_ips` (enforced fail-closed
+  using the resolved client IP), and `key_type` (`secret` / `public`).
+- `require_api_key(*scopes, manager=shield.api_key_manager, trusted_proxies=[...])`
+  dependency reads `X-API-Key` and passes the client IP for `allowed_ips`.
 - Pluggable `APIKeyStorage` protocol; in-memory or Redis built in.
 
 ```python
@@ -272,9 +279,11 @@ or via the CLI (`araxys keys create --owner service-a --scopes read,write --ttl 
 
 ### Brute force & password policy
 
-- Attempt tracking per identifier (`identifier_field`, default `username`), lockout after
-  `max_attempts` (default 5) for `lockout_duration_seconds` (default 900 s) → `423 Locked`;
-  auto-reset on success; optional progressive delays (1 s, 2 s, 4 s, …); attempt TTL 3600 s.
+- Attempt tracking per normalized identifier (`identifier_field`, default `username`) on
+  configured `protected_paths` only; atomic pre-reservation prevents concurrent bypass;
+  lockout after `max_attempts` (default 5) for `lockout_duration_seconds` (default 900 s)
+  → `423 Locked`; keyed by username + client IP by default (`lockout_scope`); auto-reset on
+  success; optional progressive delays (1 s, 2 s, 4 s, …); attempt TTL 3600 s.
 - Password policy: length 8–128, upper, lower, digit, special (all configurable on
   `PasswordPolicyConfig`); optional HIBP check via k-anonymity, with `hibp_fail_closed`.
 - Use the validator directly in handlers:
@@ -304,10 +313,10 @@ errors = policy.validate(password)  # [] when valid
 
 ### Encrypted audit logging
 
-- Enabled by default. Pipeline: PII masking → SHA-256 hash chain → per-entry
-  PBKDF2-HMAC-SHA256 (480,000 iterations, 16-byte salt) → AES-256-GCM (12-byte nonce) →
-  base64(salt ‖ nonce ‖ ciphertext ‖ tag) → log file. Optional rotation, aiofiles async
-  writes, and HTTP log shipping.
+- Enabled by default. Pipeline: PII masking (file + structlog) → keyed HMAC-SHA256 hash
+  chain with persisted `<log_file>.head` anchor → one HKDF-derived key → AES-256-GCM (fresh
+  12-byte nonce) → `v2:` base64(nonce ‖ ciphertext ‖ tag) → log file. Optional rotation,
+  aiofiles async writes, and HTTP log shipping. Legacy PBKDF2 entries remain decryptable.
 - **The file writer is the encrypted path.** structlog output and `log_shipping` receive the
   masked record in plaintext. Details and limits: [security.md](security.md#3-audit-log-cryptography).
 
@@ -325,7 +334,8 @@ errors = policy.validate(password)  # [] when valid
 ### Prometheus metrics
 
 - Opt-in (`metrics={"enabled": True}`, needs `araxys[prometheus]`); mounts `/metrics`
-  (configurable `path`), optionally protected by `auth_token` (bearer header or `?token=`).
+  (configurable `path`), optionally protected by `auth_token` via
+  `Authorization: Bearer` only (constant-time compare; `?token=` was removed in 0.14.1).
 - Nine counters + one `middleware_duration` histogram; subscribes to the event bus.
 
 ### OpenTelemetry

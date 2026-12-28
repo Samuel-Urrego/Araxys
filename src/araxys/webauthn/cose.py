@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
-import cbor2
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.hashes import SHA256, HashAlgorithm
 
@@ -70,6 +69,13 @@ def parse_cose_key(cbor_data: bytes) -> EllipticCurvePublicKey | RSAPublicKey:
         COSEAlgorithmError: If the algorithm is unsupported.
         WebAuthnError: If the COSE key is malformed.
     """
+    try:
+        import cbor2
+    except ImportError as exc:  # pragma: no cover - optional extra
+        raise ImportError(
+            "WebAuthn requires the 'cbor2' package. "
+            "Install it with: pip install 'araxys[webauthn]'"
+        ) from exc
     cose = cast("dict[int, object]", cbor2.loads(cbor_data))
 
     kty = cose.get(_LABEL_KTY)
