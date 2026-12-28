@@ -1,6 +1,6 @@
 # Security model, audit cryptography & limitations
 
-This document describes what Araxys v0.14.2 actually defends against, how its audit log is
+This document describes what Araxys v0.14.3 actually defends against, how its audit log is
 protected, and where the boundaries are. It is written from the source in `src/araxys/`, not
 from marketing copy.
 
@@ -158,11 +158,13 @@ recorded so users are not surprised; they are packaging/typing defects, not desi
 6. **`X-Forwarded-For` is ignored unless the direct peer is in `trusted_proxies` or
    `trust_proxy_headers=True` is explicitly set.** When trusted, the rightmost untrusted
    valid hop is used (client-supplied leftmost entries/malformed values cannot spoof
-   identity). If an ASGI proxy-headers layer (uvicorn's default `ProxyHeadersMiddleware`
-   trusts loopback) already rewrote `scope["client"]` from XFF, v0.14.2 collapses that
-   rewritten peer to one untrusted `unknown` identity; for correct peer attribution run
+   identity). When forwarding headers are untrusted (default), XFF is ignored
+   unconditionally—including loopback/private/site-local values and chains—and identity is
+   strictly `request.client.host`. There is no implicit loopback trust; configure
+   `trusted_proxies` only when genuinely behind a reverse proxy. If an ASGI proxy-headers
+   layer (uvicorn's default `ProxyHeadersMiddleware` trusts loopback) is enabled, it
+   rewrites `scope["client"]` from XFF before Araxys runs, so for direct exposure run
    uvicorn with `proxy_headers=False` / `--no-proxy-headers` or `forwarded_allow_ips=""`.
-   Configure `trusted_proxies` only when genuinely behind a reverse proxy.
 7. **`ip_access=` is not a valid keyword.** The config field is `ip_control`; Pydantic
    rejects unknown nested keys with a `ValidationError` (the old README showed `ip_access`,
    which never worked).

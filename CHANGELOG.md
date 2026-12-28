@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.14.3 — 2026-12-28 (round-3 XFF loopback regression fix)
+
+- **R2 / F3 remainder:** removed the v0.14.2 "rewritten client" heuristic that collapsed
+  an XFF peer matching `request.client.host` (e.g. a client sending `X-Forwarded-For:
+  127.0.0.1` while the real peer is loopback) to a separate `unknown` identity. That
+  heuristic gave loopback-XFF requests a separate rate-limit bucket and let them bypass
+  the real-peer ban. With `trust_proxy_headers=False` (default) and empty
+  `trusted_proxies`, `X-Forwarded-For` is now ignored **unconditionally**—loopback,
+  private, site-local or chained values included—and client identity is strictly
+  `request.client.host`. Explicit `trusted_proxies` / `trust_proxy_headers=True` behavior
+  is unchanged (right-to-left untrusted parsing, no implicit loopback trust).
+- Regression tests: 3 added (2021 → 2024 total) covering loopback XFF ban bypass, separate
+  bucket, chain variants, and explicit trusted-proxy parsing.
+
 ## 0.14.2 — 2026-12-28 (blind re-test security patch)
 
 Follow-up to the 2026-12-27 patch after the blind re-test. All 2,021 tests pass (11 new
@@ -10,10 +24,10 @@ retest regression tests).
   for rate limits, bans, lockouts, API-key IP ACLs, honeypot bans or audit IPs unless
   `trusted_proxies` or `trust_proxy_headers` is explicitly configured. The flag is threaded
   through every middleware, API-key/JWT managers and admin/DLQ routers. `get_client_ip()`
-  tolerates `ip:port`/`[ipv6]:port`, ignores malformed entries, walks right-to-left skipping
-  trusted hops, and refuses an `X-Forwarded-For`-rewritten `scope["client"]` (e.g. uvicorn's
-  default `ProxyHeadersMiddleware`) by collapsing it to `unknown` instead of an
-  attacker-chosen IP. **Lab action:** use `uvicorn` with `proxy_headers=False` /
+  tolerates `ip:port`/`[ipv6]:port`, ignores malformed entries and walks right-to-left
+  skipping trusted hops. (The v0.14.2 rewritten-client `unknown` collapse was replaced in
+  v0.14.3 by strictly peer-only identity when forwarding headers are untrusted.) **Lab
+  action:** use `uvicorn` with `proxy_headers=False` /
   `--no-proxy-headers` (or `forwarded_allow_ips=""`) for direct loopback exposure; keep
   `trusted_proxies=[]`.
 - **Deep JSON nesting 500 (RT3 F-04):** added non-recursive `json_depth_exceeds()` body guard

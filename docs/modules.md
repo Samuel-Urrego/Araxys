@@ -1,4 +1,4 @@
-# Module reference (v0.14.2)
+# Module reference (v0.14.3)
 
 Detailed behaviour of every module shipped in `src/araxys/`, with the defaults that matter.
 For every configuration field see [configuration.md](configuration.md); for the threat model,

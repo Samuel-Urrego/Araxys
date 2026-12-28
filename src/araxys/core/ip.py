@@ -20,9 +20,6 @@ if TYPE_CHECKING:
     from starlette.requests import Request
 
 
-_UNTRUSTED_REWRITTEN_PEER = "unknown"
-
-
 def _parse_ip_candidate(
     raw: str,
 ) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -66,31 +63,6 @@ def _normalize_addr(
     return str(addr)
 
 
-def _is_rewritten_client(
-    request: Request,
-    direct_norm: str,
-    forwarded: str,
-) -> bool:
-    """Detect an ASGI server/proxy layer that already rewrote ``scope['client']``.
-
-    Uvicorn's default ``ProxyHeadersMiddleware`` trusts loopback and replaces
-    ``scope['client']`` with the value parsed from ``X-Forwarded-For`` before
-    the application sees the request (losing the real peer).  When the
-    operator has not configured trusted proxies we must not then accept that
-    attacker-controlled value as the client IP.
-    """
-    client = request.client
-    port = client[1] if client and len(client) > 1 else None
-    # uvicorn parses XFF entries without a port as port 0.
-    if port == 0:
-        return True
-    for raw in forwarded.split(","):
-        addr = _parse_ip_candidate(raw)
-        if addr is not None and _normalize_addr(addr) == direct_norm:
-            return True
-    return False
-
-
 def get_client_ip(
     request: Request,
     trusted_proxies: list[str] | None = None,
@@ -130,15 +102,10 @@ def get_client_ip(
     trust_forwarding = bool(proxies) or trust_proxy_headers
 
     if not trust_forwarding:
-        # Never use client-supplied forwarding headers by default.  Also
-        # refuse a peer address that looks like an upstream ASGI proxy
-        # middleware already rewrote it from XFF (e.g. uvicorn's default
-        # proxy_headers=True on loopback): all such requests collapse to one
-        # untrusted bucket instead of an attacker-chosen IP.
-        if forwarded and _is_rewritten_client(
-            request, direct_norm, forwarded
-        ):
-            return _UNTRUSTED_REWRITTEN_PEER
+        # Unconditionally ignore client-supplied forwarding headers unless
+        # explicit trusted_proxies/trust_proxy_headers config is present.
+        # Identity is the actual peer address only — loopback/private values
+        # in XFF never create trust, exemptions or separate buckets.
         return direct_norm
 
     if not forwarded:

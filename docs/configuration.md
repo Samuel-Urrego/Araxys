@@ -1,4 +1,4 @@
-# Configuration reference (v0.14.2)
+# Configuration reference (v0.14.3)
 
 `AraxysConfig` is a Pydantic Settings model. Every field can be set in Python, via
 environment variables, or both.

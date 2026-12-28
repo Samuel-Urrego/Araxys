@@ -1284,30 +1284,39 @@ class TestIntegrationRegressions:
 
 
 class TestRetestRegressions:
-    def test_xff_default_ignored_and_rewrite_sentinel(self) -> None:
-        # Default: forwarding headers are ignored entirely; real peer is used.
-        req = _request(
-            client_ip="127.0.0.1",
-            headers={"x-forwarded-for": "203.0.113.9"},
-        )
-        assert get_client_ip(req) == "127.0.0.1"
-        assert get_client_ip(req, trusted_proxies=[]) == "127.0.0.1"
+    def test_xff_default_ignored_including_loopback_and_chains(self) -> None:
+        # Default: forwarding headers are ignored entirely; peer identity only.
+        for xff in (
+            "203.0.113.9",
+            "127.0.0.1",
+            "127.0.0.2",
+            "::1",
+            "::ffff:127.0.0.1",
+            "127.0.0.1, 203.0.113.9",
+            "203.0.113.9, 127.0.0.1",
+            "10.0.0.5, 127.0.0.1",
+        ):
+            req = _request(
+                client_ip="127.0.0.1",
+                headers={"x-forwarded-for": xff},
+            )
+            assert get_client_ip(req) == "127.0.0.1", xff
+            assert get_client_ip(req, trusted_proxies=[]) == "127.0.0.1"
 
-        # Simulates uvicorn ProxyHeadersMiddleware having overwritten
-        # scope['client'] from XFF (port 0): spoofed values must collapse to
-        # one non-attacker-chosen identity, not become separate buckets.
-        rewritten_a = _request(
+        # A private/loopback XFF chain never overrides a real peer either.
+        req_private = _request(
+            client_ip="192.168.1.5",
+            headers={"x-forwarded-for": "127.0.0.1, 10.0.0.1"},
+        )
+        assert get_client_ip(req_private) == "192.168.1.5"
+
+        # Even a rewritten-looking peer (port 0) is only ever that peer.
+        rewritten = _request(
             client_ip="203.0.113.1",
             port=0,
             headers={"x-forwarded-for": "203.0.113.1"},
         )
-        rewritten_b = _request(
-            client_ip="203.0.113.2",
-            port=0,
-            headers={"x-forwarded-for": "203.0.113.2"},
-        )
-        assert get_client_ip(rewritten_a) == "unknown"
-        assert get_client_ip(rewritten_b) == "unknown"
+        assert get_client_ip(rewritten) == "203.0.113.1"
 
         # Explicit opt-in parses the rightmost valid untrusted hop.
         req2 = _request(
@@ -1317,6 +1326,108 @@ class TestRetestRegressions:
         assert (
             get_client_ip(req2, trust_proxy_headers=True) == "203.0.113.7"
         )
+
+    def test_trusted_proxy_parsing_has_no_value_based_shortcut(self) -> None:
+        # Explicit trusted proxy config resolves correctly, including chains.
+        for xff in (
+            "203.0.113.5",
+            "127.0.0.1, 203.0.113.5",
+            "203.0.113.5, 127.0.0.1",
+        ):
+            req = _request(
+                client_ip="127.0.0.1",
+                headers={"x-forwarded-for": xff},
+            )
+            assert (
+                get_client_ip(req, trusted_proxies=["127.0.0.1"])
+                == "203.0.113.5"
+            ), xff
+
+        # Loopback/private values are not implicitly trusted as proxy hops.
+        req = _request(
+            client_ip="10.0.0.5",
+            headers={"x-forwarded-for": "127.0.0.1, 203.0.113.7"},
+        )
+        assert (
+            get_client_ip(req, trusted_proxies=["10.0.0.0/8"])
+            == "203.0.113.7"
+        )
+        # Default config ignores the same chain regardless of value class.
+        assert get_client_ip(req) == "10.0.0.5"
+
+    async def test_loopback_xff_does_not_bypass_ban(self) -> None:
+        app = FastAPI()
+        shield = AraxysShield(app, AraxysConfig(secret_key=SECRET))
+
+        @app.get("/healthz")
+        async def healthz() -> dict[str, str]:
+            return {"status": "ok"}
+
+        await shield.rate_backend.ban("127.0.0.1", 60)  # type: ignore[attr-defined]
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            r_none = await c.get("/healthz")
+            r_loop = await c.get(
+                "/healthz", headers={"X-Forwarded-For": "127.0.0.1"}
+            )
+            r_chain1 = await c.get(
+                "/healthz",
+                headers={"X-Forwarded-For": "127.0.0.1, 203.0.113.9"},
+            )
+            r_chain2 = await c.get(
+                "/healthz",
+                headers={"X-Forwarded-For": "203.0.113.9, 127.0.0.1"},
+            )
+            r_openapi = await c.get(
+                "/openapi.json", headers={"X-Forwarded-For": "127.0.0.1"}
+            )
+        assert r_none.status_code == 403
+        assert r_loop.status_code == 403
+        assert r_chain1.status_code == 403
+        assert r_chain2.status_code == 403
+        assert r_openapi.status_code == 403
+
+    async def test_loopback_xff_gets_no_separate_rate_bucket(self) -> None:
+        async def run(sequence: list[dict[str, str]]) -> list[int]:
+            backend = InMemoryBackend()
+            app = FastAPI()
+
+            @app.get("/data")
+            async def data() -> dict[str, str]:
+                return {"ok": "1"}
+
+            app.add_middleware(
+                RateLimitMiddleware,
+                backend=backend,
+                config=RateLimitConfig(
+                    max_requests=1,
+                    window_seconds=60,
+                    ban_threshold=100,
+                ),
+            )
+            transport = ASGITransport(app=app)
+            async with AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as c:
+                statuses: list[int] = []
+                for headers in sequence:
+                    r = await c.get("/data", headers=headers)
+                    statuses.append(r.status_code)
+                return statuses
+
+        assert await run(
+            [
+                {},
+                {"X-Forwarded-For": "127.0.0.1"},
+                {"X-Forwarded-For": "127.0.0.1, 203.0.113.9"},
+            ]
+        ) == [200, 429, 429]
+        assert await run(
+            [
+                {"X-Forwarded-For": "203.0.113.9, 127.0.0.1"},
+                {},
+            ]
+        ) == [200, 429]
 
     async def test_xff_default_does_not_evade_rate_limit_or_ban(self) -> None:
         backend = InMemoryBackend()

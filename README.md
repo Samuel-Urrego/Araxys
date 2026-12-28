@@ -12,9 +12,9 @@
 <p align="center">
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI"></a>
-  <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-0.14.2-2563eb?style=flat-square" alt="Version 0.14.2"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-0.14.3-2563eb?style=flat-square" alt="Version 0.14.3"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License"></a>
-  <a href="#testing"><img src="https://img.shields.io/badge/tests-2021%20passing-16a34a?style=flat-square" alt="2021 tests passing"></a>
+  <a href="#testing"><img src="https://img.shields.io/badge/tests-2024%20passing-16a34a?style=flat-square" alt="2024 tests passing"></a>
   <a href="docs/security.md"><img src="https://img.shields.io/badge/audit-AES--256--GCM%20%2B%20hash%20chain-dc2626?style=flat-square" alt="AES-256-GCM encrypted audit log"></a>
   <a href="docs/configuration.md"><img src="https://img.shields.io/badge/Redis-optional-dc382d?style=flat-square&logo=redis&logoColor=white" alt="Redis optional"></a>
 </p>
@@ -37,7 +37,7 @@ Araxys wraps a FastAPI app in an ordered middleware pipeline and exposes its ide
 policy and observability managers as attributes on `shield`. No base classes, no route
 rewrites, no required Redis — and progressively more guards when you switch them on.
 
-> **Verified against v0.14.2 source and locked deps** (Python 3.11.16, FastAPI 0.136.1,
+> **Verified against v0.14.3 source and locked deps** (Python 3.11.16, FastAPI 0.136.1,
 > Starlette 1.0.0, Pydantic 2.13.4). Every code sample on this page was executed against
 > the package; the sample caveats are in [Limitations](#security-notes--limitations).
 
@@ -242,9 +242,9 @@ config = AraxysConfig(
 - **Uvicorn note (important):** Uvicorn's default `ProxyHeadersMiddleware` trusts loopback and
   rewrites `scope["client"]` from `X-Forwarded-For` before the app runs. For direct exposure
   (no reverse proxy) run with `proxy_headers=False` (CLI: `--no-proxy-headers`) or
-  `forwarded_allow_ips=""`; otherwise the real peer address is lost. Araxys v0.14.2 also
-  collapses such rewritten clients to a single untrusted `unknown` identity as defense in
-  depth, but the server setting is the correct deployment fix.
+  `forwarded_allow_ips=""`; otherwise the real peer address is lost before Araxys runs.
+  With forwarding headers untrusted (default), every XFF value—including loopback/private
+  chains—is ignored and identity is strictly `request.client.host`.
 - CORS wildcard origins must include the scheme and match exactly one subdomain label
   (`https://*.example.com` matches `https://app.example.com`, not `http://...`, multi-label
   hosts or scheme-less globs). `*` combined with `allow_credentials=True` raises
@@ -284,7 +284,7 @@ asynchronously and always return the same `202 Accepted` response body (e.g.
 new, duplicate-username, duplicate-email and invalid-but-policy-passing inputs; see
 [`docs/security.md`](docs/security.md).
 
-**Known limitations in v0.14.2** (details in
+**Known limitations in v0.14.3** (details in
 [`docs/security.md`](docs/security.md)):
 
 - In-memory backends are per worker; use Redis for rate limits, bans, API keys, JWT
@@ -332,7 +332,7 @@ uv sync --frozen --all-extras
 uv run pytest -q
 ```
 
-Last verified run against the locked dependencies: **2,021 passed** (v0.14.2; includes 63
+Last verified run against the locked dependencies: **2,024 passed** (v0.14.3; includes 66
 security regression tests in `tests/test_security_regressions.py`). Coverage, lint and
 types:
 
